@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Configures and builds AADXVA in ./build. Pass --python to also build the
-# pybind11 module (requires `pip install pybind11` first).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,7 +11,6 @@ fi
 
 mkdir -p build
 cd build
-# shellcheck disable=SC2086
 cmake .. -DCMAKE_BUILD_TYPE=Release ${PYTHON_FLAG}
 make -j"$(nproc)"
 
