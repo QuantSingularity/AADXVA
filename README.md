@@ -217,4 +217,4 @@ maturities, puts, forwards) in `build_engine()` for anything beyond a demo.
 
 ## License
 
-MIT. See `LICENSE`.
+MIT License. Copyright 2025 QuantSingularity Research Institute.
