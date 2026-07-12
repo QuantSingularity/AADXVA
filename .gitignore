@@ -1,0 +1,14 @@
+build/
+build_py/
+*.o
+*.so
+*.obj
+*.exe
+.cache/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+*.dSYM/
+__pycache__/
+*.pyc
