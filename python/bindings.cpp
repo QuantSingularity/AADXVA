@@ -111,7 +111,16 @@ PYBIND11_MODULE(aadxva_py, m) {
 
     py::class_<xva::ExposureEngine>(m, "ExposureEngine")
         .def(py::init<const sim::Scenarios&, const sim::TimeGrid&, const std::vector<double>&, double>(),
-             py::arg("scenarios"), py::arg("grid"), py::arg("vols"), py::arg("flat_rate"))
+             py::arg("scenarios"), py::arg("grid"), py::arg("vols"), py::arg("flat_rate"),
+             // ExposureEngine stores const references to scenarios/grid rather than
+             // copies (they can be large: paths x nodes x underlyings). keep_alive
+             // ties the lifetime of those two Python arguments to this engine
+             // instance, so they cannot be garbage-collected out from under it --
+             // without this, an engine built from a helper function whose scenarios
+             // or grid go out of scope becomes a dangling reference the moment the
+             // Python objects are collected, and later calls (e.g. compute_profiles)
+             // read freed memory.
+             py::keep_alive<1, 2>(), py::keep_alive<1, 3>())
         .def("add_european_option", [](xva::ExposureEngine& self, std::shared_ptr<products::EuropeanOption> t) {
             self.addTrade(t);
         })
