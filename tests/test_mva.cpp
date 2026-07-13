@@ -9,10 +9,6 @@ using namespace aadxva;
 using namespace aadxva::xva;
 using namespace aadxva::products;
 
-// Brute-force nested reference: for a handful of (path, node) pairs, bump each
-// underlying spot and revalue the analytic portfolio in plain doubles, exactly
-// the nested approach the AAD engine is designed to avoid. Used only to check
-// correctness on a small sample, since it is far too slow to run at full scale.
 static vector<double> nestedDeltaCash(const sim::Scenarios& s, size_t p, size_t node, double tNode,
                                       const vector<MvaTradeSpec>& trades, const vector<double>& vols,
                                       double rate, size_t U) {
@@ -68,13 +64,11 @@ int main() {
     printf("  MVA = %.6f\n", result.mva);
     printf("  AAD wall time for full IM profile: %.4fs\n", result.aadSeconds);
 
-    // Cross check net delta cash against nested bump-and-revalue on a sample of
-    // (path, node) pairs.
     int failures = 0;
     for (size_t node : {2u, 4u, 6u}) {
         double tNode = grid[node];
         for (size_t p : {3u, 77u, 210u}) {
-            // Recompute the AAD-based net delta cash directly for this (p, node).
+
             using namespace aad;
             tape().clear();
             vector<Number> spot(2);

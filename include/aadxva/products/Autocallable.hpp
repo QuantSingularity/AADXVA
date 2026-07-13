@@ -12,41 +12,27 @@ using namespace std;
 
 namespace aadxva::products {
 
-// A single underlying autocallable note. On each observation date, if the spot
-// is at or above the autocall barrier the note redeems early paying par plus a
-// coupon. If it survives to maturity, the holder receives par unless the spot
-// has breached the downside barrier, in which case they take the equity loss.
-// The exposure of this product is discontinuous around the barriers, which is
-// exactly why it is the hardest equity payoff to handle in a CVA engine.
 struct AutocallableSpec {
     size_t underlying = 0;
     double initialSpot = 100.0;
-    double autocallBarrier = 1.0; // as a fraction of initial spot
-    double couponBarrier = 0.7;   // downside protection level as fraction
-    double coupon = 0.06;         // per observation coupon on autocall
+    double autocallBarrier = 1.0;
+    double couponBarrier = 0.7;
+    double coupon = 0.06;
     double notional = 1.0;
-    vector<size_t> observationNodes; // grid nodes that are observation dates
+    vector<size_t> observationNodes;
 };
 
-// Longstaff Schwartz valuation that returns the conditional mark to market of
-// the note for every path and every grid node. These conditional values feed
-// directly into the netting set so the autocallable can be collateralised and
-// charged XVA alongside the analytic trades.
 class AutocallablePricer {
 public:
     AutocallablePricer(AutocallableSpec spec, market::DiscountCurve curve)
         : spec_(move(spec)), curve_(curve) {}
 
-    // Returns conditionalValue[path][node], the time t value of the note.
     vector<vector<double>> conditionalValues(const sim::Scenarios& s,
                                              const sim::TimeGrid& grid) const {
         size_t P = s.paths;
         size_t N = grid.size();
         vector<vector<double>> value(P, vector<double>(N, 0.0));
 
-        // Realised cash flow node and amount per path, discovered by walking the
-        // observation schedule forward. This determines each path's payoff and
-        // the node at which the note terminates.
         vector<long> redeemNode(P, -1);
         vector<double> redeemCashAtNode(P, 0.0);
 
@@ -88,10 +74,6 @@ public:
             }
         }
 
-        // Regression basis: value the note at each node as the discounted
-        // realised terminal cash conditional on still being alive. Where a path
-        // has already redeemed, its value is zero from the next node on. The
-        // regression smooths the conditional value across the spot dimension.
         double flatRate = curve_.rate();
         for (size_t node = 0; node < N; ++node) {
             double tNode = grid[node];
@@ -132,7 +114,6 @@ public:
     }
 
 private:
-    // Degree three polynomial regression in moneyness.
     static vector<double> regress(const vector<double>& xs, const vector<double>& ys) {
         const size_t deg = 4;
         math::Matrix a(deg, math::Vector(deg, 0.0));
@@ -155,4 +136,4 @@ private:
     market::DiscountCurve curve_;
 };
 
-} // namespace aadxva::products
+}

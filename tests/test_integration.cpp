@@ -79,7 +79,7 @@ int main() {
 
     int failures = 0;
     auto checkPositive = [&](const char* name, double v) {
-        bool ok = v >= 0.0 && v < 100.0 && v == v; // finite, non-negative, sane magnitude
+        bool ok = v >= 0.0 && v < 100.0 && v == v;
         printf("  [%s] %s = %.6f\n", ok ? "PASS" : "FAIL", name, v);
         if (!ok) ++failures;
     };
@@ -91,10 +91,6 @@ int main() {
     printf("  [%s] Collateral reduces exposure at a sampled late node\n", collateralReducesCva ? "PASS" : "FAIL");
     if (!collateralReducesCva) ++failures;
 
-    // Wrong way risk demonstration: correlate a CIR hazard with the first
-    // equity's own Brownian shocks (approximated here from log-return
-    // innovations) and show CVA rises when correlation is negative (equity
-    // down, default intensity up) versus the base independent-hazard CVA.
     vector<vector<double>> equityShock(paths, vector<double>(grid.size() - 1, 0.0));
     for (size_t p = 0; p < paths; ++p) {
         for (size_t i = 0; i + 1 < grid.size(); ++i) {
@@ -113,20 +109,12 @@ int main() {
         for (size_t i = 0; i < grid.size(); ++i)
             discExposure[p][i] = max(portfolio[p][i], 0.0) * scenarios.discount(p, i);
 
-    // Sign convention: wrong-way risk means exposure and default intensity rise
-    // together. This netting set is net long the underlying (long call, long
-    // forward, and an autocallable that redeems favourably on an up move), so
-    // its exposure rises when the equity rises. The wrong-way direction for
-    // THIS book is therefore positive correlation between the equity driver
-    // and the hazard rate, not negative: a book that is short delta would flip
-    // the sign. This dependence on portfolio directionality is itself the
-    // point, and is documented in WrongWayRiskEngine.
     CirHazardParams wwrParams;
     wwrParams.h0 = 0.025;
     wwrParams.kappa = 0.6;
     wwrParams.theta = 0.025;
     wwrParams.sigma = 0.15;
-    wwrParams.correlationWithEquity = 0.6; // this book's exposure rises with equity
+    wwrParams.correlationWithEquity = 0.6;
     WrongWayRiskEngine wwrEngine(wwrParams);
     auto hazardPaths = wwrEngine.simulateHazardPaths(grid, equityShock, 999);
     auto survivalPaths = WrongWayRiskEngine::survivalFromHazard(grid, hazardPaths);

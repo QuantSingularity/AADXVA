@@ -8,17 +8,11 @@ using namespace std;
 
 namespace aadxva::aad {
 
-// Active differentiable scalar. It carries a value and, when it depends on an
-// independent variable, an index into the current tape. A node index of -1
-// marks a constant that never touched the tape, which keeps the tape free of
-// dead weight from literals and loop counters.
 class Number {
 public:
     Number() : value_(0.0), node_(-1) {}
     Number(double v) : value_(v), node_(-1) {}
 
-    // Promote a plain value to an independent variable so its adjoint can be
-    // read back after the reverse sweep.
     static Number variable(double v) {
         Number x;
         x.value_ = v;
@@ -94,9 +88,6 @@ public:
         return y;
     }
 
-    // max and min are differentiable almost everywhere. The subgradient at the
-    // kink is taken from the active branch, which is standard practice for
-    // pathwise Monte Carlo sensitivities where the kink set has measure zero.
     friend Number max(const Number& a, const Number& b) {
         if (a.value_ >= b.value_) {
             Number y(a.value_);
@@ -134,9 +125,6 @@ private:
     long   node_;
 };
 
-// Standard normal cumulative distribution and density, provided for both plain
-// doubles and active Numbers so pricing code can be templated on the scalar
-// type and reused verbatim under differentiation.
 inline double normalCdf(double x) {
     return 0.5 * erfc(-x * 0.70710678118654752440);
 }
@@ -151,4 +139,4 @@ inline Number normalCdf(const Number& a) {
     return y;
 }
 
-} // namespace aadxva::aad
+}

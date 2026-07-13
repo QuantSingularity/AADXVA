@@ -7,10 +7,6 @@ using namespace std;
 
 namespace aadxva::market {
 
-// Continuously compounded flat discount curve. A deliberately simple curve is
-// enough for an exposure engine whose purpose is XVA methodology rather than
-// curve construction. The interface leaves room to swap in a bootstrapped
-// curve without touching the pricing layer.
 class DiscountCurve {
 public:
     explicit DiscountCurve(double rate) : rate_(rate) {}
@@ -23,9 +19,6 @@ private:
     double rate_;
 };
 
-// Survival probability curve driven by a piecewise flat hazard rate. Q(t) is
-// the risk neutral probability the counterparty is still alive at t, which the
-// CVA integral weights the expected exposure by.
 class SurvivalCurve {
 public:
     explicit SurvivalCurve(double hazard) : hazard_(hazard) {}
@@ -40,4 +33,4 @@ private:
     double hazard_;
 };
 
-} // namespace aadxva::market
+}

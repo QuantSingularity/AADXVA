@@ -1,20 +1,3 @@
-"""
-AADXVA Python demo.
-
-Drives the C++ engine through the pybind11 layer (aadxva_py) exactly the way a
-desk quant would from a notebook: build a market, build a netting set, pull
-exposure profiles and the XVA suite, then pull the adjoint sensitivity vector
-and the MVA-by-AAD forward IM profile.
-
-Build the extension first:
-    mkdir build && cd build
-    cmake .. -DAADXVA_BUILD_PYTHON=ON -Dpybind11_DIR=$(python3 -c "import pybind11; print(pybind11.get_cmake_dir())")
-    make aadxva_py -j4
-    cp aadxva_py*.so ../python/
-
-Then run this script from the python/ directory, or add build/ to PYTHONPATH.
-"""
-
 import os
 import sys
 

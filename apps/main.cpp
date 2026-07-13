@@ -1,14 +1,3 @@
-// AADXVA demo application.
-//
-// Builds a small equity derivatives netting set, runs it through every layer
-// of the engine, and prints a report: exposure profiles under CSA collateral,
-// the full CVA/DVA/FVA/MVA suite, an adjoint sensitivity vector compared
-// against bump-and-revalue with a timing crossover, the MVA-by-AAD forward
-// SIMM-proxy profile, and a wrong-way risk comparison.
-//
-// This is meant to read like the output of an internal validation tool on an
-// XVA desk: numbers first, brief interpretation after each block.
-
 #include "aadxva/market/Curves.hpp"
 #include "aadxva/products/Autocallable.hpp"
 #include "aadxva/products/Instruments.hpp"
@@ -39,9 +28,6 @@ int main() {
     printf("AADXVA: An Adjoint Automatic Differentiation XVA Engine for Equity Derivatives\n");
     printf("C++20 | Monte Carlo exposure simulation | reverse-mode AAD sensitivities\n");
 
-    // ---------------------------------------------------------------
-    // 1. Market setup: five correlated equities plus a shared discount curve.
-    // ---------------------------------------------------------------
     section("1. Market data and netting set");
 
     vector<sim::EquityParams> eq = {
@@ -93,9 +79,6 @@ int main() {
 
     printf("  Trades: 4 vanilla options, 2 forwards, 1 autocallable note (barrier at 105%%, LSM-priced)\n");
 
-    // ---------------------------------------------------------------
-    // 2. Exposure profiles, uncollateralised and under a CSA.
-    // ---------------------------------------------------------------
     section("2. Exposure profiles (uncollateralised vs CSA-collateralised)");
 
     CsaParams uncoll; uncoll.collateralised = false;
@@ -110,9 +93,6 @@ int main() {
                grid[i], profUncoll.ee[i], profColl.discountedEpeCsa[i], profColl.pfe[i]);
     }
 
-    // ---------------------------------------------------------------
-    // 3. XVA suite.
-    // ---------------------------------------------------------------
     section("3. CVA / DVA / FVA / MVA (variance-proxy IM)");
 
     CreditParams credit;
@@ -128,9 +108,6 @@ int main() {
     printf("  ---------------------------\n");
     printf("  Total XVA      = %10.5f\n", xva.totalXva);
 
-    // ---------------------------------------------------------------
-    // 4. Adjoint XVA sensitivities: one backward pass vs bump-and-revalue.
-    // ---------------------------------------------------------------
     section("4. Adjoint CVA sensitivities: one backward pass vs bump-and-revalue");
 
     AadXvaSensitivityEngine aadEng(
@@ -168,9 +145,6 @@ int main() {
     printf("  risk factors, since bump-and-revalue needs 2N+1 valuations for N factors while the\n");
     printf("  adjoint sweep stays at a small constant multiple of one valuation regardless of N.\n");
 
-    // ---------------------------------------------------------------
-    // 5. MVA by AAD: forward SIMM-proxy IM without nested simulation.
-    // ---------------------------------------------------------------
     section("5. MVA by AAD: forward SIMM-proxy IM without nested simulation");
 
     MvaByAadEngine mvaEngine;
@@ -195,9 +169,6 @@ int main() {
     printf("  for every one of %zu risk factors, at every node, for every path: this engine instead\n", eq.size());
     printf("  gets the full sensitivity vector from the trade valuation it already had to compute.\n");
 
-    // ---------------------------------------------------------------
-    // 6. Wrong-way risk.
-    // ---------------------------------------------------------------
     section("6. Wrong-way risk: correlating counterparty hazard with the exposure driver");
 
     vector<vector<double>> equityShock(paths, vector<double>(grid.size() - 1, 0.0));

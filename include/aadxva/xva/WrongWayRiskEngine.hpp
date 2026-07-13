@@ -10,40 +10,18 @@ using namespace std;
 
 namespace aadxva::xva {
 
-// CIR intensity parameters for a stochastic hazard rate. When correlated with
-// the equity factors this produces wrong way risk: exposure and default
-// probability rise together, which a constant-hazard CVA model cannot see.
-//
-// The sign of correlationWithEquity is portfolio-dependent, not universal. A
-// netting set that is net long the underlying (long calls, long forwards) has
-// exposure that rises when the equity rises, so the wrong-way direction for
-// that book is positive correlation between the equity driver and the hazard.
-// A book that is net short the underlying has exposure that rises when the
-// equity falls, so its wrong-way direction is negative correlation instead.
-// Choosing the sign requires knowing the netting set's net delta; it is not a
-// property of the counterparty alone.
 struct CirHazardParams {
-    double kappa = 0.5;   // mean reversion speed
-    double theta = 0.02;  // long run hazard level
-    double sigma = 0.10;  // vol of vol on the intensity
-    double h0 = 0.02;     // initial hazard rate
-    double correlationWithEquity = 0.0; // rho to the first equity factor, negative for classic WWR
+    double kappa = 0.5;
+    double theta = 0.02;
+    double sigma = 0.10;
+    double h0 = 0.02;
+    double correlationWithEquity = 0.0;
 };
 
-// Simulates a CIR hazard path per outer Monte Carlo path, correlated with the
-// first equity driver's Brownian increment, using the same random stream shape
-// as the scenario generator so it can be paired path by path with an existing
-// Scenarios object. Returns per-path survival curves realised along the path,
-// then compares the path-and-portfolio-weighted CVA against the independence
-// assumption to quantify the wrong way risk adjustment.
 class WrongWayRiskEngine {
 public:
     explicit WrongWayRiskEngine(CirHazardParams params) : p_(params) {}
 
-    // equityShock[path][node] should be the standardised Brownian increment
-    // that drove the first equity factor at that step; the caller supplies it
-    // so the hazard path is driven by the same randomness as the exposure,
-    // which is what creates the correlation.
     vector<vector<double>> simulateHazardPaths(const sim::TimeGrid& grid,
                                                 const vector<vector<double>>& equityShock,
                                                 unsigned long seed) const {
@@ -71,7 +49,6 @@ public:
         return hazard;
     }
 
-    // Path-wise survival factor at each node, built from the simulated hazard.
     static vector<vector<double>> survivalFromHazard(const sim::TimeGrid& grid,
                                                       const vector<vector<double>>& hazard) {
         size_t P = hazard.size(), N = grid.size();
@@ -86,11 +63,6 @@ public:
         return survival;
     }
 
-    // CVA under path-specific stochastic, correlated hazard: the LGD-weighted
-    // discounted exposure is multiplied by the path's own default density
-    // rather than a deterministic curve, so paths where exposure and hazard
-    // rise together are naturally overweighted relative to the independence
-    // case. Returns the wrong-way-risk-adjusted CVA.
     double cvaWithWrongWayRisk(const sim::TimeGrid& grid,
                                const vector<vector<double>>& discountedExposure,
                                const vector<vector<double>>& survival,
@@ -111,4 +83,4 @@ private:
     CirHazardParams p_;
 };
 
-} // namespace aadxva::xva
+}

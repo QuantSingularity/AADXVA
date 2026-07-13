@@ -11,32 +11,24 @@ using namespace std;
 
 namespace aadxva::sim {
 
-// Model parameters for a single equity underlying driven by geometric Brownian
-// motion with a stochastic short rate.
 struct EquityParams {
     double spot;
     double vol;
     double dividend = 0.0;
 };
 
-// One factor Hull White short rate. The long run level is pinned so the rate
-// mean reverts to the flat curve level, which keeps discount factors centred
-// on the input curve.
 struct HullWhiteParams {
     double meanReversion = 0.03;
     double vol = 0.008;
 };
 
-// A full simulated market: for every path and grid node it stores each equity
-// spot, the short rate, and the pathwise discount factor from time zero. The
-// pricing layer reads this state to produce conditional mark to market values.
 struct Scenarios {
     size_t paths = 0;
     size_t nodes = 0;
     size_t underlyings = 0;
-    vector<vector<vector<double>>> equity; // [path][node][underlying]
-    vector<vector<double>> shortRate;      // [path][node]
-    vector<vector<double>> pathDiscount;   // [path][node]
+    vector<vector<vector<double>>> equity;
+    vector<vector<double>> shortRate;
+    vector<vector<double>> pathDiscount;
 
     double spot(size_t p, size_t node, size_t u) const { return equity[p][node][u]; }
     double discount(size_t p, size_t node) const { return pathDiscount[p][node]; }
@@ -53,9 +45,6 @@ public:
         dimension_ = correlation.size();
     }
 
-    // Simulate all paths on the grid. The first correlation dimension drives the
-    // short rate and the remaining dimensions drive the equities, so the
-    // correlation matrix encodes both equity to equity and equity to rate links.
     Scenarios simulate(const TimeGrid& grid, size_t paths, unsigned long seed) const {
         NormalGenerator rng(seed);
         size_t nEq = equities_.size();
@@ -118,4 +107,4 @@ private:
     size_t dimension_ = 0;
 };
 
-} // namespace aadxva::sim
+}

@@ -11,9 +11,6 @@ namespace aadxva::math {
 using Matrix = vector<vector<double>>;
 using Vector = vector<double>;
 
-// Lower triangular Cholesky factor L such that A = L L^T. Used to turn a
-// correlation matrix into a factor that maps independent normals into
-// correlated ones for the scenario generator.
 inline Matrix cholesky(const Matrix& a) {
     size_t n = a.size();
     Matrix l(n, Vector(n, 0.0));
@@ -32,9 +29,6 @@ inline Matrix cholesky(const Matrix& a) {
     return l;
 }
 
-// Solve a small dense linear system A x = b by Gaussian elimination with
-// partial pivoting. Used for the Longstaff Schwartz regression normal
-// equations where the system is only a few unknowns wide.
 inline Vector solve(Matrix a, Vector b) {
     size_t n = a.size();
     for (size_t col = 0; col < n; ++col) {
@@ -61,4 +55,4 @@ inline Vector solve(Matrix a, Vector b) {
     return x;
 }
 
-} // namespace aadxva::math
+}

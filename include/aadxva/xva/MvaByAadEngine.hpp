@@ -14,22 +14,8 @@ using namespace std;
 
 namespace aadxva::xva {
 
-// The standard way to compute margin valuation adjustment is nested Monte
-// Carlo: for every outer scenario and every future date, revalue and bump the
-// portfolio to get the risk sensitivities that feed the initial margin model,
-// then estimate the forward IM from those. That inner loop is the expensive
-// part; it is a simulation inside a simulation.
-//
-// This engine removes the inner loop. At every node on every outer path, it
-// treats the simulated spot of each underlying as an independent variable for
-// a single reverse-mode sweep over the (already-analytic) portfolio value.
-// That one backward pass returns the net cash delta to every underlying in the
-// netting set simultaneously, in closed form, with no repricing under a bumped
-// market. Those net deltas are exactly the sensitivity vector a SIMM-style
-// margin model consumes, so the forward IM profile falls out directly from
-// the same pass that would otherwise only produce a price.
 struct MvaResult {
-    vector<double> forwardImProfile; // expected SIMM-proxy IM at each grid node
+    vector<double> forwardImProfile;
     double mva = 0.0;
     double aadSeconds = 0.0;
 };
@@ -119,4 +105,4 @@ inline MvaResult MvaByAadEngine::run(const sim::Scenarios& scenarios, const sim:
     return result;
 }
 
-} // namespace aadxva::xva
+}

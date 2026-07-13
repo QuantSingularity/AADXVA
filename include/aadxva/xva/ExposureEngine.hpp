@@ -13,10 +13,6 @@ using namespace std;
 
 namespace aadxva::xva {
 
-// Credit support annex parameters for a bilateral variation margin agreement.
-// The margin period of risk introduces a lag so the collateral held always
-// reflects an out of date portfolio value, which is the source of residual
-// collateralised exposure.
 struct CsaParams {
     bool collateralised = false;
     double threshold = 0.0;
@@ -24,18 +20,15 @@ struct CsaParams {
     int marginPeriodOfRiskNodes = 2;
 };
 
-// Exposure profiles for one netting set, both uncollateralised and
-// collateralised, expressed in time t value terms and additionally discounted
-// to today for use inside the XVA integrals.
 struct ExposureProfiles {
-    vector<double> ee;                 // expected positive exposure, time t
-    vector<double> ene;                // expected negative exposure, time t
-    vector<double> pfe;                // potential future exposure quantile
-    vector<double> discountedEpe;      // discounted positive exposure
-    vector<double> discountedEne;      // discounted negative exposure
-    vector<double> discountedEpeCsa;   // discounted collateralised positive exposure
-    vector<double> discountedEneCsa;   // discounted collateralised negative exposure
-    vector<double> imProxy;            // initial margin proxy per node
+    vector<double> ee;
+    vector<double> ene;
+    vector<double> pfe;
+    vector<double> discountedEpe;
+    vector<double> discountedEne;
+    vector<double> discountedEpeCsa;
+    vector<double> discountedEneCsa;
+    vector<double> imProxy;
 };
 
 class ExposureEngine {
@@ -46,8 +39,6 @@ public:
         portfolio_.assign(s_.paths, vector<double>(grid_.size(), 0.0));
     }
 
-    // Add an analytic trade. Its conditional value is computed on the fly from
-    // the scenario spot at each node.
     void addTrade(shared_ptr<products::Trade> trade) {
         size_t u = trade->underlying();
         double vol = vols_[u];
@@ -59,8 +50,6 @@ public:
         }
     }
 
-    // Add a product whose conditional values were precomputed elsewhere, such
-    // as the Longstaff Schwartz autocallable.
     void addPrecomputed(const vector<vector<double>>& conditionalValues) {
         for (size_t p = 0; p < s_.paths; ++p)
             for (size_t node = 0; node < grid_.size(); ++node)
@@ -141,4 +130,4 @@ private:
     vector<vector<double>> portfolio_;
 };
 
-} // namespace aadxva::xva
+}

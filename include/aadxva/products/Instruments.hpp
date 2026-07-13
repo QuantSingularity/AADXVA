@@ -10,9 +10,6 @@ using namespace std;
 
 namespace aadxva::products {
 
-// State handed to a trade to produce its conditional mark to market at a grid
-// node: the current time, the spot of its underlying, the flat rate used for
-// remaining discounting, and the underlying volatility.
 struct PricingContext {
     double t;
     double spot;
@@ -22,8 +19,6 @@ struct PricingContext {
 
 enum class OptionType { Call, Put };
 
-// Templated Black Scholes so the identical routine serves both the fast double
-// engine and the AAD sensitivity module without code duplication.
 template <typename Real>
 Real blackScholes(OptionType type, Real spot, double strike, double rate,
                   Real vol, double tau) {
@@ -45,7 +40,6 @@ Real blackScholes(OptionType type, Real spot, double strike, double rate,
     return Real(strike) * df * normalCdf(-d2) - spot * normalCdf(-d1);
 }
 
-// Plain double specialisation used by the exposure engine hot path.
 inline double blackScholesD(OptionType type, double spot, double strike,
                             double rate, double vol, double tau) {
     if (tau <= 1e-12) {
@@ -62,8 +56,6 @@ inline double blackScholesD(OptionType type, double spot, double strike,
     return strike * df * aad::normalCdf(-d2) - spot * aad::normalCdf(-d1);
 }
 
-// Common trade interface. A trade knows its underlying index, its maturity, and
-// how to value itself as of an intermediate time given the market state.
 class Trade {
 public:
     virtual ~Trade() = default;
@@ -99,9 +91,6 @@ private:
     double notional_;
 };
 
-// Equity forward with a fixed delivery price. Its exposure is close to linear in
-// spot, which produces the characteristic two sided profile that stresses the
-// collateral and wrong way risk logic differently from an option.
 class EquityForward : public Trade {
 public:
     EquityForward(size_t underlying, double deliveryPrice, double maturity,
@@ -128,4 +117,4 @@ private:
     double notional_;
 };
 
-} // namespace aadxva::products
+}

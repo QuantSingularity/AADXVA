@@ -13,12 +13,6 @@ using namespace std;
 
 namespace aadxva::xva {
 
-// One European trade specification for the AAD sensitivity demo. This module
-// deliberately restricts itself to analytic payoffs so the entire path
-// simulation and pricing graph can be taped: this is the piece of the project
-// that stands in for the Citi bullet "developed and rolled out new XVA engine
-// for equities in C++", except every sensitivity now falls out of a single
-// reverse sweep instead of one bump per risk factor.
 struct AadTradeSpec {
     size_t underlying;
     products::OptionType type;
@@ -28,20 +22,14 @@ struct AadTradeSpec {
 };
 
 struct SensitivityResult {
-    vector<double> deltaBySpot;   // d(CVA) / d(S0_i)
-    vector<double> vegaByVol;     // d(CVA) / d(sigma_i)
+    vector<double> deltaBySpot;
+    vector<double> vegaByVol;
     double cva = 0.0;
     double adjointSeconds = 0.0;
     double bumpSeconds = 0.0;
     size_t tapeNodes = 0;
 };
 
-// Simulates correlated GBM paths for the given underlyings entirely in AAD
-// Number arithmetic, prices the analytic portfolio at each grid node, builds
-// the discounted expected positive exposure, integrates CVA against a hazard
-// curve, and returns the CVA value together with its full gradient with
-// respect to every initial spot and every flat volatility, obtained from one
-// backward sweep over the tape.
 class AadXvaSensitivityEngine {
 public:
     AadXvaSensitivityEngine(vector<double> spots, vector<double> vols,
@@ -57,9 +45,6 @@ public:
         SensitivityResult result;
         size_t nEq = spots_.size();
 
-        // Pre-generate the correlated normal increments once as plain doubles so
-        // the identical random path can be reused for the bump and revalue cross
-        // check, which isolates simulation noise from the comparison.
         vector<vector<vector<double>>> z = generateIncrements(steps, paths, seed);
 
         auto t0 = chrono::steady_clock::now();
@@ -134,9 +119,6 @@ public:
         return result;
     }
 
-    // Bump and revalue baseline using plain doubles and the identical random
-    // increments, used purely to validate the adjoint gradient and to time the
-    // classical alternative for the speedup comparison in the report.
     SensitivityResult runBumpAndRevalue(double horizon, int steps, size_t paths,
                                         unsigned long seed, double bump = 1e-4) {
         SensitivityResult result;
@@ -208,8 +190,7 @@ public:
 
 private:
     vector<vector<vector<double>>> generateIncrements(int steps, size_t paths, unsigned long seed) {
-        // z[node][path][underlying], correlated via the Cholesky factor, shared
-        // between the AAD run and the bump and revalue run for a fair comparison.
+
         size_t nEq = spots_.size();
         mt19937_64 engine(seed);
         normal_distribution<double> nd(0.0, 1.0);
@@ -237,4 +218,4 @@ private:
     vector<AadTradeSpec> trades_;
 };
 
-} // namespace aadxva::xva
+}

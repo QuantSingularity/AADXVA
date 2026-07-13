@@ -1,8 +1,3 @@
-// Python bindings for AADXVA. Exposes the scenario generator, exposure
-// engine, XVA calculator, adjoint sensitivity engine, and MVA-by-AAD engine
-// so the C++ core can be driven from a notebook, matching the pybind11 layer
-// used across the rest of the QuantSingularity toolchain (BTOS, radonlab-cpp).
-
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -112,14 +107,7 @@ PYBIND11_MODULE(aadxva_py, m) {
     py::class_<xva::ExposureEngine>(m, "ExposureEngine")
         .def(py::init<const sim::Scenarios&, const sim::TimeGrid&, const std::vector<double>&, double>(),
              py::arg("scenarios"), py::arg("grid"), py::arg("vols"), py::arg("flat_rate"),
-             // ExposureEngine stores const references to scenarios/grid rather than
-             // copies (they can be large: paths x nodes x underlyings). keep_alive
-             // ties the lifetime of those two Python arguments to this engine
-             // instance, so they cannot be garbage-collected out from under it --
-             // without this, an engine built from a helper function whose scenarios
-             // or grid go out of scope becomes a dangling reference the moment the
-             // Python objects are collected, and later calls (e.g. compute_profiles)
-             // read freed memory.
+
              py::keep_alive<1, 2>(), py::keep_alive<1, 3>())
         .def("add_european_option", [](xva::ExposureEngine& self, std::shared_ptr<products::EuropeanOption> t) {
             self.addTrade(t);
@@ -152,7 +140,14 @@ PYBIND11_MODULE(aadxva_py, m) {
 
     py::class_<xva::XvaCalculator>(m, "XvaCalculator")
         .def(py::init<const sim::TimeGrid&, market::SurvivalCurve, market::SurvivalCurve,
-                      xva::CreditParams, xva::FundingParams>())
+                      xva::CreditParams, xva::FundingParams>(),
+             py::arg("grid"), py::arg("counterparty_curve"), py::arg("own_curve"),
+             py::arg("credit"), py::arg("funding"),
+             // XvaCalculator stores a const reference to grid rather than a copy,
+             // same hazard as ExposureEngine above: without keep_alive the grid
+             // argument can be garbage-collected while this calculator still holds
+             // a reference to it.
+             py::keep_alive<1, 2>())
         .def("compute", &xva::XvaCalculator::compute);
 
     py::class_<xva::AadTradeSpec>(m, "AadTradeSpec")

@@ -11,15 +11,11 @@ using namespace std;
 
 namespace aadxva::xva {
 
-// Loss given default assumptions for the two sides of a bilateral trade.
 struct CreditParams {
     double lgdCounterparty = 0.6;
     double lgdOwn = 0.6;
 };
 
-// Funding spread over the risk free rate paid on uncollateralised borrowing,
-// used for FVA, and the margin funding spread used for MVA on posted initial
-// margin.
 struct FundingParams {
     double fundingSpread = 0.015;
     double mvaFundingSpread = 0.010;
@@ -29,16 +25,12 @@ struct XvaResult {
     double cva = 0.0;
     double dva = 0.0;
     double fva = 0.0;
-    double fca = 0.0; // funding cost adjustment, the borrowing leg of FVA
-    double fba = 0.0; // funding benefit adjustment, the lending leg of FVA
+    double fca = 0.0;
+    double fba = 0.0;
     double mva = 0.0;
     double totalXva = 0.0;
 };
 
-// Integrates the exposure profiles against counterparty and own survival
-// curves to produce CVA and DVA, and against the funding spread to produce
-// FVA. Uses simple trapezoidal integration on the simulation grid, which is
-// consistent with how the exposure itself was estimated by Monte Carlo.
 class XvaCalculator {
 public:
     XvaCalculator(const sim::TimeGrid& grid,
@@ -92,4 +84,4 @@ private:
     FundingParams funding_;
 };
 
-} // namespace aadxva::xva
+}

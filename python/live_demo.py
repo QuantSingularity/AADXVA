@@ -1,25 +1,3 @@
-"""
-AADXVA live-market-data demo.
-
-Same idea as demo.py -- drives the C++ engine through the pybind11 layer --
-but every market input (spot, annualized vol, correlation, risk-free rate) is
-estimated from real Yahoo Finance data via yfinance instead of hardcoded.
-
-No change to the C++ core was needed for this: EquityParams, DiscountCurve,
-and the correlation matrix are already plain Python-settable values in the
-bindings, so this file is purely a new driver.
-
-Build the extension first:
-    mkdir build && cd build
-    cmake .. -DAADXVA_BUILD_PYTHON=ON -Dpybind11_DIR=$(python3 -c "import pybind11; print(pybind11.get_cmake_dir())")
-    make aadxva_py -j4
-    cp aadxva_py*.so ../python/
-
-Then:
-    pip install yfinance pandas numpy --break-system-packages
-    python3 python/live_demo.py --tickers AAPL MSFT GOOGL NVDA AMZN --lookback 2y
-"""
-
 import argparse
 import os
 import sys
@@ -31,14 +9,10 @@ sys.path.insert(0, os.path.dirname(__file__))
 import aadxva_py as ax
 
 TRADING_DAYS = 252
-DEFAULT_RATE = 0.03  # fallback if ^IRX is unavailable
+DEFAULT_RATE = 0.03
 
 
 def fetch_market_data(tickers, lookback="2y"):
-    """
-    Download daily adjusted closes and derive spot, annualized volatility,
-    and a raw (possibly noisy) correlation matrix of log returns.
-    """
     import yfinance as yf
 
     raw = yf.download(tickers, period=lookback, auto_adjust=True, progress=False)
@@ -62,21 +36,10 @@ def fetch_market_data(tickers, lookback="2y"):
 
 
 def nearest_positive_definite(corr, min_eig=1e-6):
-    """
-    Clip small/negative eigenvalues and rebuild a valid correlation matrix.
-
-    Empirical correlation matrices estimated from a short window or a small
-    number of names are frequently only marginally positive-definite, or not
-    PD at all once floating point noise is involved. The engine's Cholesky
-    factor (used to correlate the simulated equity paths) throws a hard
-    "matrix not positive definite" error on anything that isn't strictly PD,
-    so this step is required for the pipeline to be robust to real data
-    rather than only working on the hand-picked matrix in the C++ demo.
-    """
     corr = (corr + corr.T) / 2.0
     eigvals, eigvecs = np.linalg.eigh(corr)
     if eigvals.min() > min_eig:
-        return corr  # already safely PD, leave it untouched
+        return corr
     clipped = np.clip(eigvals, min_eig, None)
     rebuilt = eigvecs @ np.diag(clipped) @ eigvecs.T
     d = np.sqrt(np.diag(rebuilt))
@@ -86,7 +49,6 @@ def nearest_positive_definite(corr, min_eig=1e-6):
 
 
 def fetch_risk_free_rate(default=DEFAULT_RATE):
-    """13-week T-bill discount rate (^IRX) as a flat short-rate proxy."""
     try:
         import yfinance as yf
 
@@ -116,8 +78,6 @@ def build_engine(tickers, spots, vols, corr, rate, atm_moneyness=1.05, maturity=
 
     engine = ax.ExposureEngine(scenarios, grid, [vols[t] for t in tickers], curve.rate)
     for i, t in enumerate(tickers):
-        # Illustrative slightly-OTM call on every name -- swap in real trades
-        # (strikes, maturities, puts/forwards) for anything beyond a demo.
         engine.add_european_option(
             ax.EuropeanOption(
                 i, ax.OptionType.Call, spots[t] * atm_moneyness, maturity, 1.0

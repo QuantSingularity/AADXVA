@@ -20,7 +20,6 @@ static void check(const char* name, double got, double expected, double tol) {
 int main() {
     printf("AAD reverse mode validation\n");
 
-    // f(x, y) = x*y + exp(x) - log(y), analytic gradient known in closed form.
     {
         tape().clear();
         Number x = Number::variable(1.3);
@@ -34,8 +33,6 @@ int main() {
         check("df/dy", dfdy, 1.3 - 1.0 / 2.1, 1e-10);
     }
 
-    // Black-Scholes call price and delta via a single reverse sweep, checked
-    // against the closed form delta N(d1).
     {
         double S = 100.0, K = 105.0, r = 0.02, sigma = 0.25, T = 1.5;
         tape().clear();
@@ -51,7 +48,6 @@ int main() {
         check("BS delta", delta, normalCdf(d1v), 1e-9);
     }
 
-    // Cross check every partial of a small function against central differences.
     {
         auto g = [](double a, double b, double c) {
             return std::sqrt(a) * std::exp(b) + std::pow(c, 3.0) - a * b * c;

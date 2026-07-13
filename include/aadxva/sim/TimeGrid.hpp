@@ -7,8 +7,6 @@ using namespace std;
 
 namespace aadxva::sim {
 
-// Simulation time grid in year fractions, always starting at t = 0. Exposure is
-// measured on each grid node beyond zero.
 class TimeGrid {
 public:
     TimeGrid(double horizon, int steps) {
@@ -26,9 +24,6 @@ private:
     vector<double> times_;
 };
 
-// Normal random source with an optional antithetic mirror. Antithetic sampling
-// halves the number of independent draws while cutting variance on the smooth
-// part of the exposure, which matters a great deal for stable XVA figures.
 class NormalGenerator {
 public:
     explicit NormalGenerator(unsigned long seed) : engine_(seed) {}
@@ -55,4 +50,4 @@ private:
     bool antitheticReady_ = false;
 };
 
-} // namespace aadxva::sim
+}
