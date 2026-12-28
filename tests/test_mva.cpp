@@ -20,7 +20,7 @@ static vector<double> nestedDeltaCash(const sim::Scenarios& s, size_t p, size_t 
             double total = 0.0;
             for (const auto& trade : trades) {
                 double tau = trade.maturity - tNode;
-                if (tau < 0.0) continue;
+                if (tau < -kTimeEpsilon) continue;
                 double spot = (trade.underlying == u) ? spotU : s.spot(p, node, trade.underlying);
                 total += trade.notional * blackScholesD(trade.type, spot, trade.strike, rate, vols[trade.underlying], tau);
             }
@@ -77,7 +77,7 @@ int main() {
             Number portfolioValue(0.0);
             for (const auto& trade : trades) {
                 double tau = trade.maturity - tNode;
-                if (tau < 0.0) continue;
+                if (tau < -kTimeEpsilon) continue;
                 Number price = blackScholes<Number>(trade.type, spot[trade.underlying], trade.strike, 0.03,
                                                      Number(vols[trade.underlying]), tau);
                 portfolioValue = portfolioValue + Number(trade.notional) * price;
@@ -91,7 +91,7 @@ int main() {
 
             for (size_t u = 0; u < 2; ++u) {
                 double diff = fabs(aadDelta[u] - nested[u]);
-                double tol = 0.01 * (fabs(nested[u]) + 1e-3);
+                double tol = 1e-4 * (fabs(nested[u]) + 1e-2);
                 bool ok = diff < tol;
                 printf("  [%s] node=%zu path=%zu u=%zu  aad=%+.6f nested=%+.6f diff=%.2e\n",
                        ok ? "PASS" : "FAIL", node, p, u, aadDelta[u], nested[u], diff);

@@ -77,7 +77,7 @@ int main() {
     auto autoValues = autoPricer.conditionalValues(scenarios, grid);
     engine.addPrecomputed(autoValues);
 
-    printf("  Trades: 4 vanilla options, 2 forwards, 1 autocallable note (barrier at 105%%, LSM-priced)\n");
+    printf("  Trades: 4 vanilla options, 2 forwards, 1 autocallable note (barrier at 105%%, regression-priced)\n");
 
     section("2. Exposure profiles (uncollateralised vs CSA-collateralised)");
 
@@ -109,6 +109,8 @@ int main() {
     printf("  Total XVA      = %10.5f\n", xva.totalXva);
 
     section("4. Adjoint CVA sensitivities: one backward pass vs bump-and-revalue");
+    printf("  Sections 4 and 5 use a book of five European options, one per underlying,\n");
+    printf("  not the netting set above.\n");
 
     AadXvaSensitivityEngine aadEng(
         {100.0, 80.0, 120.0, 60.0, 150.0}, vols, corr, curve.rate(), cptyCurve.hazard());
@@ -204,8 +206,8 @@ int main() {
 
     printf("  This netting set is net long underlying 0 (call, forward, autocallable all gain when\n");
     printf("  it rises), so its wrong-way direction is positive equity-hazard correlation.\n");
-    printf("  CVA, independent hazard (rho=0.0)  = %.6f\n", cvaIndep);
-    printf("  CVA, wrong-way hazard (rho=+0.6)   = %.6f\n", cvaWwr);
+    printf("  Uncollateralised CVA, rho=0.0      = %.6f\n", cvaIndep);
+    printf("  Uncollateralised CVA, rho=+0.6     = %.6f\n", cvaWwr);
     printf("  Wrong-way risk add-on              = %.6f  (%.1f%% of independent CVA)\n",
            cvaWwr - cvaIndep, 100.0 * (cvaWwr - cvaIndep) / cvaIndep);
 

@@ -6,8 +6,6 @@
 #include <cmath>
 #include <vector>
 
-using namespace std;
-
 namespace aadxva::xva {
 
 struct CirHazardParams {
@@ -22,17 +20,17 @@ class WrongWayRiskEngine {
 public:
     explicit WrongWayRiskEngine(CirHazardParams params) : p_(params) {}
 
-    vector<vector<double>> simulateHazardPaths(const sim::TimeGrid& grid,
-                                                const vector<vector<double>>& equityShock,
+    std::vector<std::vector<double>> simulateHazardPaths(const sim::TimeGrid& grid,
+                                                const std::vector<std::vector<double>>& equityShock,
                                                 unsigned long seed) const {
         size_t P = equityShock.size();
         size_t N = grid.size();
-        mt19937_64 engine(seed);
-        normal_distribution<double> nd(0.0, 1.0);
-        vector<vector<double>> hazard(P, vector<double>(N, p_.h0));
+        std::mt19937_64 engine(seed);
+        std::normal_distribution<double> nd(0.0, 1.0);
+        std::vector<std::vector<double>> hazard(P, std::vector<double>(N, p_.h0));
 
         double rho = p_.correlationWithEquity;
-        double rhoComp = std::sqrt(max(1.0 - rho * rho, 0.0));
+        double rhoComp = std::sqrt(std::max(1.0 - rho * rho, 0.0));
 
         for (size_t path = 0; path < P; ++path) {
             double h = p_.h0;
@@ -40,19 +38,19 @@ public:
                 double dt = grid.dt(i);
                 double indep = nd(engine);
                 double dW = rho * equityShock[path][i] + rhoComp * indep;
-                double vol = p_.sigma * std::sqrt(max(h, 0.0));
+                double vol = p_.sigma * std::sqrt(std::max(h, 0.0));
                 h += p_.kappa * (p_.theta - h) * dt + vol * std::sqrt(dt) * dW;
-                h = max(h, 1e-6);
+                h = std::max(h, 1e-6);
                 hazard[path][i + 1] = h;
             }
         }
         return hazard;
     }
 
-    static vector<vector<double>> survivalFromHazard(const sim::TimeGrid& grid,
-                                                      const vector<vector<double>>& hazard) {
+    static std::vector<std::vector<double>> survivalFromHazard(const sim::TimeGrid& grid,
+                                                      const std::vector<std::vector<double>>& hazard) {
         size_t P = hazard.size(), N = grid.size();
-        vector<vector<double>> survival(P, vector<double>(N, 1.0));
+        std::vector<std::vector<double>> survival(P, std::vector<double>(N, 1.0));
         for (size_t path = 0; path < P; ++path) {
             double cum = 0.0;
             for (size_t i = 0; i + 1 < N; ++i) {
@@ -64,8 +62,8 @@ public:
     }
 
     double cvaWithWrongWayRisk(const sim::TimeGrid& grid,
-                               const vector<vector<double>>& discountedExposure,
-                               const vector<vector<double>>& survival,
+                               const std::vector<std::vector<double>>& discountedExposure,
+                               const std::vector<std::vector<double>>& survival,
                                double lgd) const {
         size_t P = discountedExposure.size(), N = grid.size();
         double total = 0.0;

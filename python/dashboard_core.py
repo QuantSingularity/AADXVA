@@ -17,9 +17,9 @@ sys.path.insert(0, os.path.dirname(__file__))
 import aadxva_py as ax
 from live_demo import fetch_market_data, fetch_risk_free_rate, nearest_positive_definite
 
-# The five-asset hardcoded set used by apps/main.cpp and python/demo.py.
-# Kept here as the "no live data" fallback so the dashboard works offline
-# and gives numbers you can cross-check against the existing C++/Python demos.
+# The same five-asset market data as apps/main.cpp, used when live data is off.
+# The dashboard trades one call per underlying, so its results differ from the
+# demo, which prices a mixed netting set.
 HARDCODED_TICKERS = ["Equity 0", "Equity 1", "Equity 2", "Equity 3", "Equity 4"]
 HARDCODED_SPOTS = {
     "Equity 0": 100.0,
@@ -31,16 +31,16 @@ HARDCODED_SPOTS = {
 HARDCODED_VOLS = {
     "Equity 0": 0.24,
     "Equity 1": 0.28,
-    "Equity 2": 0.20,
+    "Equity 2": 0.18,
     "Equity 3": 0.32,
-    "Equity 4": 0.22,
+    "Equity 4": 0.20,
 }
 HARDCODED_CORR = [
-    [1.00, 0.30, 0.20, 0.10, 0.15],
-    [0.30, 1.00, 0.25, 0.15, 0.10],
-    [0.20, 0.25, 1.00, 0.20, 0.25],
-    [0.10, 0.15, 0.20, 1.00, 0.30],
-    [0.15, 0.10, 0.25, 0.30, 1.00],
+    [1.00, 0.35, 0.20, 0.15, 0.25],
+    [0.35, 1.00, 0.18, 0.22, 0.12],
+    [0.20, 0.18, 1.00, 0.10, 0.30],
+    [0.15, 0.22, 0.10, 1.00, 0.14],
+    [0.25, 0.12, 0.30, 0.14, 1.00],
 ]
 HARDCODED_RATE = 0.03
 
@@ -76,8 +76,6 @@ def run_engine(
     dependency on Streamlit being installed or running.
     """
     corr = as_matrix(corr)
-    len(tickers)
-
     eq_params = []
     for t in tickers:
         p = ax.EquityParams()

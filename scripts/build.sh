@@ -1,24 +1,12 @@
 #!/usr/bin/env bash
+# Builds the C++ targets. Pass --python to build the bindings too.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-PYTHON_FLAG=""
-if [[ "${1:-}" == "--python" ]]; then
-    PYBIND_DIR=$(python3 -c "import pybind11; print(pybind11.get_cmake_dir())")
-    PYTHON_FLAG="-DAADXVA_BUILD_PYTHON=ON -Dpybind11_DIR=${PYBIND_DIR}"
-    echo "Building with Python bindings (pybind11_DIR=${PYBIND_DIR})"
-fi
-
-mkdir -p build
-cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release ${PYTHON_FLAG}
-make -j"$(nproc)"
+# shellcheck source=scripts/common.sh
+source scripts/common.sh
 
 if [[ "${1:-}" == "--python" ]]; then
-    cp aadxva_py*.so ../python/
-    echo "Copied Python extension to python/"
+    build_extension
+else
+    build_cpp
 fi
-
-echo ""
-echo "Build complete. Run tests with:   cd build && ctest --output-on-failure"
-echo "Run the demo with:                ./build/aadxva_demo"

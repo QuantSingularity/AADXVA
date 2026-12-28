@@ -49,8 +49,8 @@ int main() {
     for (size_t u = 0; u < spots.size(); ++u) {
         double dDelta = fabs(aadResult.deltaBySpot[u] - bumpResult.deltaBySpot[u]);
         double dVega = fabs(aadResult.vegaByVol[u] - bumpResult.vegaByVol[u]);
-        double deltaTol = 0.03 * (fabs(aadResult.deltaBySpot[u]) + 1e-3);
-        double vegaTol = 0.05 * (fabs(aadResult.vegaByVol[u]) + 1e-3);
+        double deltaTol = 1e-5 * (fabs(aadResult.deltaBySpot[u]) + 1e-2);
+        double vegaTol = 1e-5 * (fabs(aadResult.vegaByVol[u]) + 1e-2);
         bool okD = dDelta < deltaTol;
         bool okV = dVega < vegaTol;
         printf("  [%s] dCVA/dS0[%zu]  adjoint=%+.6f bump=%+.6f diff=%.2e\n",

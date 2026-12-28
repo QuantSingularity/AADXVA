@@ -6,9 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <vector>
-
-using namespace std;
 
 namespace aadxva::products {
 
@@ -19,26 +18,31 @@ struct AutocallableSpec {
     double couponBarrier = 0.7;
     double coupon = 0.06;
     double notional = 1.0;
-    vector<size_t> observationNodes;
+    std::vector<size_t> observationNodes;
 };
 
 class AutocallablePricer {
 public:
     AutocallablePricer(AutocallableSpec spec, market::DiscountCurve curve)
-        : spec_(move(spec)), curve_(curve) {}
+        : spec_(std::move(spec)), curve_(curve) {}
 
-    vector<vector<double>> conditionalValues(const sim::Scenarios& s,
+    std::vector<std::vector<double>> conditionalValues(const sim::Scenarios& s,
                                              const sim::TimeGrid& grid) const {
         size_t P = s.paths;
         size_t N = grid.size();
-        vector<vector<double>> value(P, vector<double>(N, 0.0));
+        std::vector<std::vector<double>> value(P, std::vector<double>(N, 0.0));
 
-        vector<long> redeemNode(P, -1);
-        vector<double> redeemCashAtNode(P, 0.0);
+        std::vector<long> redeemNode(P, -1);
+        std::vector<double> redeemCashAtNode(P, 0.0);
 
         double autocallLevel = spec_.autocallBarrier * spec_.initialSpot;
         double couponLevel = spec_.couponBarrier * spec_.initialSpot;
         size_t u = spec_.underlying;
+        if (u >= s.underlyings)
+            throw std::invalid_argument("AutocallablePricer: unknown underlying");
+        if (spec_.observationNodes.empty() || spec_.observationNodes.back() >= N ||
+            !std::is_sorted(spec_.observationNodes.begin(), spec_.observationNodes.end()))
+            throw std::invalid_argument("AutocallablePricer: invalid observation nodes");
 
         for (size_t p = 0; p < P; ++p) {
             bool redeemed = false;
@@ -74,47 +78,44 @@ public:
             }
         }
 
+        // Paths that redeem on this node are worth exactly their cash flow. Only
+        // paths still alive afterwards enter the continuation-value regression.
         double flatRate = curve_.rate();
         for (size_t node = 0; node < N; ++node) {
             double tNode = grid[node];
-            vector<double> xs;
-            vector<double> ys;
-            xs.reserve(P);
-            ys.reserve(P);
+            std::vector<double> xs;
+            std::vector<double> ys;
+            std::vector<size_t> alive;
             for (size_t p = 0; p < P; ++p) {
-                long rn = redeemNode[p];
-                if (rn < 0) continue;
-                if (static_cast<size_t>(rn) < node) {
-                    value[p][node] = 0.0;
-                    continue;
-                }
-                double tRedeem = grid[static_cast<size_t>(rn)];
-                double pv = redeemCashAtNode[p] * std::exp(-flatRate * (tRedeem - tNode));
-                double moneyness = s.spot(p, node, u) / spec_.initialSpot;
-                xs.push_back(moneyness);
+                size_t rn = static_cast<size_t>(redeemNode[p]);
+                if (rn == node) value[p][node] = redeemCashAtNode[p];
+                if (rn <= node) continue;
+                double pv = redeemCashAtNode[p] * std::exp(-flatRate * (grid[rn] - tNode));
+                alive.push_back(p);
+                xs.push_back(s.spot(p, node, u) / spec_.initialSpot);
                 ys.push_back(pv);
             }
-            if (xs.size() < 8) {
-                for (size_t p = 0; p < P; ++p) {
-                    if (redeemNode[p] >= 0 && static_cast<size_t>(redeemNode[p]) >= node) {
-                        double tRedeem = grid[static_cast<size_t>(redeemNode[p])];
-                        value[p][node] = redeemCashAtNode[p] * std::exp(-flatRate * (tRedeem - tNode));
-                    }
-                }
+            if (alive.empty()) continue;
+
+            // A regression needs spread in x. At the first node every path has the
+            // same spot, so the conditional value there is the plain average.
+            auto range = std::minmax_element(xs.begin(), xs.end());
+            if (xs.size() < 8 || *range.second - *range.first < 1e-8) {
+                double mean = 0.0;
+                for (double y : ys) mean += y;
+                mean /= static_cast<double>(ys.size());
+                for (size_t p : alive) value[p][node] = mean;
                 continue;
             }
             auto beta = regress(xs, ys);
-            for (size_t p = 0; p < P; ++p) {
-                if (redeemNode[p] < 0 || static_cast<size_t>(redeemNode[p]) < node) continue;
-                double x = s.spot(p, node, u) / spec_.initialSpot;
-                value[p][node] = evalBasis(beta, x);
-            }
+            for (size_t k = 0; k < alive.size(); ++k)
+                value[alive[k]][node] = evalBasis(beta, xs[k]);
         }
         return value;
     }
 
 private:
-    static vector<double> regress(const vector<double>& xs, const vector<double>& ys) {
+    static std::vector<double> regress(const std::vector<double>& xs, const std::vector<double>& ys) {
         const size_t deg = 4;
         math::Matrix a(deg, math::Vector(deg, 0.0));
         math::Vector b(deg, 0.0);
@@ -128,7 +129,7 @@ private:
         return math::solve(a, b);
     }
 
-    static double evalBasis(const vector<double>& beta, double x) {
+    static double evalBasis(const std::vector<double>& beta, double x) {
         return beta[0] + beta[1] * x + beta[2] * x * x + beta[3] * x * x * x;
     }
 
