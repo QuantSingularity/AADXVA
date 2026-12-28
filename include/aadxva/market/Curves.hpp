@@ -3,8 +3,6 @@
 #include <cmath>
 #include <vector>
 
-using namespace std;
-
 namespace aadxva::market {
 
 class DiscountCurve {

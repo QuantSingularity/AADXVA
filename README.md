@@ -1,220 +1,215 @@
 # AADXVA
 
-**An adjoint automatic differentiation XVA engine for equity derivatives, in C++20.**
+**Adjoint automatic differentiation XVA engine for equity derivatives, in C++20.**
 
-AADXVA is a Monte Carlo counterparty risk and valuation adjustment engine for
-an equity derivatives netting set. It simulates correlated equity paths under
-a stochastic short rate, prices vanilla options, forwards, and a
-Longstaff-Schwartz autocallable, builds exposure profiles under a CSA, and
-computes CVA, DVA, FVA, and MVA. Its distinguishing feature is a reverse-mode
-adjoint AD (AAD) core: full CVA sensitivity vectors and forward SIMM-proxy
-margin sensitivities are obtained from a single backward pass, rather than
-from bumping each risk factor and repricing the whole portfolio.
+AADXVA is a Monte Carlo counterparty risk engine for an equity derivatives
+netting set. It simulates equity paths under a stochastic short rate, builds
+exposure profiles under a CSA, and computes CVA, DVA, FVA and MVA. A
+hand-written reverse-mode AAD tape produces CVA sensitivities and forward
+SIMM-proxy margin without bumping each risk factor.
 
-This project is written to demonstrate the specific skill set behind an
-equity derivatives XVA desk: a C++ pricing and exposure engine, Python
-bindings for calibration and reporting, netting and collateral mechanics, and
-the sensitivity infrastructure a real XVA desk needs to hedge and to feed
-downstream capital and margin models.
+[![CI](https://github.com/QuantSingularity/AADXVA/actions/workflows/cicd.yml/badge.svg)](https://github.com/QuantSingularity/AADXVA/actions/workflows/cicd.yml)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-## At a glance
+| Capability     | Details                                                             |
+| -------------- | ------------------------------------------------------------------- |
+| Products       | European options, forwards, regression-priced autocallable          |
+| Exposure       | Netting, CSA threshold and margin period of risk, EE, ENE, PFE      |
+| Adjustments    | CVA, DVA, FCA, FBA, FVA, MVA                                        |
+| Sensitivities  | CVA delta and vega for European options from one backward pass      |
+| Initial margin | Forward SIMM-style delta proxy without nested simulation            |
+| Wrong-way risk | CIR hazard rate correlated with the equity driver                   |
+| Interfaces     | C++ headers, demo application, Python bindings, Streamlit dashboard |
+| Dependencies   | None for the C++ core                                               |
 
-| Property              | Value                                                                   |
-| --------------------- | ----------------------------------------------------------------------- |
-| Language              | C++20, header-only core, single compiled demo and four test binaries    |
-| Build system          | CMake 3.16+                                                             |
-| Optional bindings     | Python, via pybind11                                                    |
-| License               | MIT                                                                     |
-| Test binaries         | 4, run through `ctest`                                                  |
-| Approximate size      | around 2,200 lines across `include/`, `apps/`, and `tests/`             |
-| External dependencies | none for the core library, pybind11 only for the optional Python module |
+## Contents
 
-## Why AAD, specifically
+- [Architecture](#architecture)
+- [Quick Start](#quick-start)
+- [Python and Dashboard](#python-and-dashboard)
+- [Valuation Adjustments](#valuation-adjustments)
+- [Conventions](#conventions)
+- [Why AAD](#why-aad)
+- [Validation](#validation)
+- [Project Structure](#project-structure)
+- [Known Limitations](#known-limitations)
+- [License](#license)
 
-Every XVA desk eventually hits the same wall: exposure and valuation
-adjustments are cheap to estimate once, but the risk sensitivities that
-matter for hedging and for margin (SIMM-based initial margin, funding costs
-under stress) require re-pricing the whole book under a bump to every single
-risk factor. For a netting set with `N` risk factors, bump-and-revalue costs
-`2N + 1` full valuations. Adjoint differentiation costs one forward pass plus
-one backward pass, regardless of `N`. The gap widens linearly with book size,
-and initial margin models in particular need this sensitivity vector at every
-future date along every scenario, which is exactly where naive approaches
-resort to nested simulation (a simulation inside a simulation) because the
-inner repricing is otherwise too expensive to run at scale.
+---
 
-This project implements that adjoint core from scratch (a hand-written
-reverse-mode tape, not an external AD library), applies it to CVA sensitivity
-computation, and then applies it a second time to remove the inner loop from
-forward initial margin estimation entirely. Both applications are validated
-against brute-force alternatives in the test suite.
+## Architecture
 
-| Approach            | Cost for N risk factors             | Scales with N        |
-| ------------------- | ----------------------------------- | -------------------- |
-| Bump-and-revalue    | 2N + 1 full valuations              | Yes, linearly        |
-| Adjoint (AAD) sweep | 1 forward pass plus 1 backward pass | No, roughly constant |
+```mermaid
+flowchart LR
+    market(["Market inputs<br/>spots, vols, correlation,<br/>rates, hazards"])
+    gen["Scenario generator<br/>GBM, Hull-White"]
+    products["Products<br/>options, forwards,<br/>autocallable"]
+    exposure["Exposure engine<br/>netting, CSA"]
+    xva["XVA calculator<br/>CVA, DVA, FVA, MVA"]
+    wwr["Wrong-way risk<br/>CIR hazard"]
+    mva["MVA by AAD<br/>SIMM proxy"]
+    sens["AAD sensitivities<br/>own paths, flat rate"]
+    tape[["AAD tape"]]
 
-## What is in the box
+    market --> gen --> exposure --> xva
+    products --> exposure
+    exposure --> wwr
+    gen --> wwr
+    gen --> mva
+    market --> sens
+    tape -.-> mva
+    tape -.-> sens
 
-| Module                 | Location                                                       | What it does                                                                                                                                                                |
-| ---------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AAD core               | `include/aadxva/aad/`                                          | Hand-rolled reverse-mode tape and an active `Number` type with operator overloads for `+ - * /`, `exp log sqrt pow`, `max min`, and `normalCdf`.                            |
-| Scenario generation    | `include/aadxva/sim/`                                          | Correlated multi-asset equity GBM paths with a one-factor Hull-White short rate, Cholesky-factorised correlation.                                                           |
-| Products               | `include/aadxva/products/`                                     | Analytic European options and forwards (templated on scalar type so the same code prices under `double` or under AAD `Number`), and a Longstaff-Schwartz autocallable note. |
-| Netting and collateral | `include/aadxva/xva/ExposureEngine.hpp`                        | Netting set aggregation, CSA variation margin with threshold and margin period of risk, EE/ENE/PFE profiles.                                                                |
-| XVA suite              | `include/aadxva/xva/XvaCalculator.hpp`                         | CVA, DVA, FCA/FBA (FVA), and MVA, integrated against survival curves and funding spreads.                                                                                   |
-| Adjoint sensitivities  | `include/aadxva/xva/AadXvaSensitivityEngine.hpp`               | Full CVA delta and vega vector across every underlying from a single backward pass, cross-validated against bump-and-revalue.                                               |
-| MVA by AAD             | `include/aadxva/xva/MvaByAadEngine.hpp`, `SimmDeltaProxy.hpp`  | Forward SIMM-proxy initial margin without nested simulation: net risk sensitivities at every node come from one adjoint sweep instead of an inner repricing loop.           |
-| Wrong-way risk         | `include/aadxva/xva/WrongWayRiskEngine.hpp`                    | A CIR stochastic hazard rate correlated with the equity driver, quantifying the CVA add-on from correlated default risk.                                                    |
-| Demo application       | `apps/main.cpp`                                                | End-to-end report across every module above.                                                                                                                                |
-| Python bindings        | `python/bindings.cpp`, `python/demo.py`, `python/live_demo.py` | pybind11 layer exposing the engine to a notebook workflow, plus a driver that estimates market inputs from live data instead of hardcoded values.                           |
-| Tests                  | `tests/`                                                       | Four independent test binaries, described in `docs/VALIDATION.md`.                                                                                                          |
-
-## The XVA quantities
-
-`xva::XvaCalculator` integrates exposure profiles against survival curves and
-funding spreads by trapezoidal quadrature on the simulation grid. CVA and DVA
-use the collateralised exposure, since that is the exposure actually at risk
-to default; FCA/FBA use the uncollateralised exposure, following the standard
-argument that funding is required for the exposure the desk would otherwise
-have to fund.
-
-| Quantity | Exposure used                     | Formula                                                       |
-| -------- | --------------------------------- | ------------------------------------------------------------- |
-| CVA      | Collateralised, positive (EPE)    | `LGD_counterparty * integral of EPE(t) dQ_counterparty(t)`    |
-| DVA      | Collateralised, negative (ENE)    | `LGD_own * integral of ENE(t) dQ_own(t)`                      |
-| FCA      | Uncollateralised, positive        | `s_funding * integral of EPE_uncoll(t) Q_cpty(t) Q_own(t) dt` |
-| FBA      | Uncollateralised, negative        | `s_funding * integral of ENE_uncoll(t) Q_cpty(t) Q_own(t) dt` |
-| FVA      | FCA and FBA combined              | `FCA minus FBA`                                               |
-| MVA      | Forward SIMM-proxy initial margin | `s_mva_funding * integral of IM(t) Q_cpty(t) Q_own(t) dt`     |
-
-Full derivations, the scenario dynamics, the Longstaff-Schwartz autocallable
-pricing, and the wrong-way-risk mechanism are written up in
-`docs/METHODOLOGY.md`.
-
-## Validation summary
-
-Four independent test binaries run through `ctest`. Figures below are from an
-actual recorded run (GCC 13.3, Release build, single-threaded); exact numbers
-vary slightly by seed and compiler, but the pass/fail structure and orders of
-magnitude should not. Full detail, including the reasoning behind each
-tolerance, is in `docs/VALIDATION.md`.
-
-| Test binary          | What it checks                                                                   | Representative result                                                 |
-| -------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `test_aad`           | Reverse-mode tape against closed-form derivatives and central finite differences | Gradients agree to machine precision, error as low as 0.00e+00        |
-| `test_sensitivities` | Adjoint CVA delta and vega vs bump-and-revalue on identical paths                | Most sensitivities agree to 9 to 10 significant figures               |
-| `test_mva`           | MVA-by-AAD net delta vs brute-force nested bump-and-revalue                      | Sampled points agree to 6 to 7 significant figures                    |
-| `test_integration`   | Full netting set, CSA, XVA suite, and wrong-way risk, end to end                 | CVA, DVA, and MVA all finite, non-negative, and internally consistent |
-
-The `test_sensitivities` binary also times both approaches. At only 3 to 5
-underlyings the crossover between the two methods is modest; the point of the
-architecture is that bump-and-revalue cost grows as `2N + 1` while the
-adjoint sweep does not scale with `N` at all, so the advantage widens as the
-netting set grows.
-
-## Building
-
-Requires CMake 3.16+ and a C++20 compiler (developed and tested against GCC 13).
-
-| Requirement         | Minimum version    | Notes                                          |
-| ------------------- | ------------------ | ---------------------------------------------- |
-| CMake               | 3.16               | Configures the core library and tests          |
-| C++ compiler        | C++20 support      | Developed and tested against GCC 13            |
-| pybind11 (optional) | any recent release | Only needed for the Python bindings target     |
-| Python (optional)   | 3.8+               | Only needed to run `demo.py` or `live_demo.py` |
-
-```bash
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j$(nproc)
+    classDef core fill:#1f6feb,stroke:#58a6ff,color:#fff
+    class market,tape core
 ```
 
-This builds `aadxva_demo` (the report application) and four test binaries.
-Run the full test suite:
+The library has three calculation paths:
+
+| Path             | Flow                                                              |
+| ---------------- | ----------------------------------------------------------------- |
+| Exposure and XVA | Scenarios and trades feed the exposure engine, then XVA and WWR   |
+| MVA by AAD       | Reuses the scenarios, with one backward pass per path and node    |
+| CVA sensitivity  | Self-contained: own paths, flat rate, uncollateralised, fixed LGD |
+
+The two AAD engines take their own European option specifications. They do not
+read the netting set held by the exposure engine.
+
+---
+
+## Quick Start
+
+Requires CMake 3.16+ (3.20+ for `ctest --test-dir`) and a C++20 compiler
+(GCC 13 tested).
 
 ```bash
-ctest --output-on-failure
+git clone https://github.com/QuantSingularity/AADXVA.git
+cd AADXVA
+bash scripts/build.sh      # configure and compile
+bash scripts/test.sh       # run the six test binaries
+bash scripts/run_demo.sh   # print the end-to-end report
 ```
 
-Run the demo:
+Or call CMake directly:
 
 ```bash
-./aadxva_demo
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/aadxva_demo
 ```
 
-A convenience script does the same steps for you: `./scripts/build.sh` (pass
-`--python` to also build the bindings described below).
+---
 
-### Python bindings (optional)
+## Python and Dashboard
+
+Activate a virtual environment first, because the helper scripts install
+missing packages with `pip`.
 
 ```bash
-pip install pybind11
-cd build
-cmake .. -DAADXVA_BUILD_PYTHON=ON -Dpybind11_DIR=$(python3 -c "import pybind11; print(pybind11.get_cmake_dir())")
-make aadxva_py -j$(nproc)
-cp aadxva_py*.so ../python/
-cd ../python && python3 demo.py
+pip install -r python/requirements.txt
+bash scripts/build.sh --python     # build the extension into python/
+bash scripts/run_python_demo.sh    # fixed market data, no network needed
+bash scripts/run_dashboard.sh      # Streamlit dashboard
+bash scripts/run_live_demo.sh --tickers AAPL MSFT NVDA --lookback 1y
 ```
 
-`demo.py` drives the engine with the same hand-picked market data as the C++
-demo, so it is a good first check that the bindings built correctly.
+The dashboard has tabs for market data, exposure, XVA, sensitivities and MVA.
+The live demo estimates spot, volatility and correlation from Yahoo Finance,
+takes a rate proxy from T-bill data, and regularises the correlation matrix.
 
-### Live market data driver
+| Argument                | Default           | Meaning                  |
+| ----------------------- | ----------------- | ------------------------ |
+| `--tickers`             | `AAPL MSFT GOOGL` | Equities in the book     |
+| `--lookback`            | `2y`              | Price history window     |
+| `--counterparty-hazard` | `0.025`           | Flat counterparty hazard |
+| `--own-hazard`          | `0.012`           | Flat own hazard          |
 
-`python/live_demo.py` builds on the same bindings but estimates every market
-input from real data instead of hardcoded values: spot prices and
-annualized volatility from Yahoo Finance closes, a correlation matrix from
-historical log returns, and a risk-free rate proxy from 13-week T-bill data.
-It also regularises the correlation matrix so it is guaranteed
-positive-definite before it reaches the engine's Cholesky factor, since a
-real, empirically estimated correlation matrix over a short window or a
-small number of names is often only marginally positive-definite, or not
-positive-definite at all once floating point noise is involved.
+---
 
-```bash
-pip install yfinance pandas numpy --break-system-packages
-python3 python/live_demo.py --tickers AAPL MSFT GOOGL NVDA AMZN --lookback 2y
-```
+## Valuation Adjustments
 
-| Argument                | Default           | Meaning                                                          |
-| ----------------------- | ----------------- | ---------------------------------------------------------------- |
-| `--tickers`             | `AAPL MSFT GOOGL` | Space-separated list of equity tickers to price a netting set on |
-| `--lookback`            | `2y`              | yfinance history window used to estimate vol and correlation     |
-| `--counterparty-hazard` | `0.025`           | Flat counterparty hazard rate used for the survival curve        |
-| `--own-hazard`          | `0.012`           | Flat own hazard rate used for the survival curve                 |
+CVA and DVA use collateralised exposure, which is what is at risk on default.
+FCA and FBA use uncollateralised exposure.
 
-Every ticker gets one illustrative slightly out-of-the-money call in the
-default configuration. Swap in real trade specifications (strikes,
-maturities, puts, forwards) in `build_engine()` for anything beyond a demo.
+| Quantity | Formula                                              |
+| -------- | ---------------------------------------------------- |
+| CVA      | `LGD_cpty * integral of EPE_coll(t) dPD_cpty(t)`     |
+| DVA      | `LGD_own * integral of ENE_coll(t) dPD_own(t)`       |
+| FCA      | `s_fund * integral of EPE_uncoll(t) S_cpty S_own dt` |
+| FBA      | `s_fund * integral of ENE_uncoll(t) S_cpty S_own dt` |
+| FVA      | `FCA - FBA`                                          |
+| MVA      | `s_mva * integral of IM(t) S_cpty S_own dt`          |
+| Total    | `CVA - DVA + FVA + MVA`                              |
 
-## Project structure
+Exposures are discounted expected values, `ENE` is taken as a positive amount,
+`PD` is default probability and `S` is survival probability. The XVA calculator
+in the demo uses a variance-based IM proxy; the AAD engine computes a separate
+SIMM-style MVA. See [Methodology](docs/METHODOLOGY.md) for derivations.
 
-| Path                       | Contents                                                                             |
-| -------------------------- | ------------------------------------------------------------------------------------ |
-| `include/aadxva/aad/`      | The AAD tape and the differentiable `Number` type                                    |
-| `include/aadxva/market/`   | Discount and survival curves                                                         |
-| `include/aadxva/math/`     | Cholesky factorisation and a small dense linear solver                               |
-| `include/aadxva/products/` | European options, forwards, and the autocallable pricer                              |
-| `include/aadxva/sim/`      | The scenario generator and time grid                                                 |
-| `include/aadxva/xva/`      | Exposure engine, XVA calculator, adjoint sensitivity and MVA engines, wrong-way risk |
-| `apps/main.cpp`            | The end-to-end demo application                                                      |
-| `tests/`                   | The four test binaries described above                                               |
-| `python/`                  | pybind11 bindings, the hardcoded demo, and the live market data driver               |
-| `docs/METHODOLOGY.md`      | Full derivation of every model and formula in the engine                             |
-| `docs/VALIDATION.md`       | Full validation results and what the test suite does not cover                       |
-| `scripts/build.sh`         | Convenience build script                                                             |
+---
 
-## Known limitations
+## Conventions
 
-| Area                       | Limitation                                                                                                                                       |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| SIMM proxy                 | `SimmDeltaProxy` is a risk-weighted quadratic form in the structure of ISDA SIMM's delta margin, explicitly not a calibrated SIMM implementation |
-| Convergence study          | No study varying path count to confirm Monte Carlo standard error shrinks at the expected rate                                                   |
-| External pricing reference | The Longstaff-Schwartz autocallable price is checked internally and by sanity bounds, not against an independent PDE or binomial reference       |
-| Performance profiling      | Wall-clock comparisons are reported; no flamegraph or allocation profiling has been done                                                         |
-| Continuous integration     | The CI workflow runs Python and Prettier formatting checks; it does not currently build or run the C++ test suite                                |
+- Correlation is `N x N` for equities only, or `(N+1) x (N+1)` with the rate
+  factor first.
+- Monte Carlo paths are antithetic in pairs, so use an even path count.
+- Trades pay at maturity and carry no value afterwards.
+
+---
+
+## Why AAD
+
+Bump-and-revalue needs a repricing for every bumped input. An adjoint sweep
+returns all first-order sensitivities for a small multiple of one valuation.
+
+| Approach            | Cost for N inputs              |
+| ------------------- | ------------------------------ |
+| Bump-and-revalue    | `2N + 1` valuations            |
+| Adjoint (AAD) sweep | One forward, one backward pass |
+
+At this size the gain is modest: about 1.1x with 3 underlyings and 1.6x with 5
+in a single-threaded run. Timings depend on the machine. The tape holds every
+operation in memory, so its size grows with paths, steps and trades.
+
+---
+
+## Validation
+
+| Test binary          | Checks                                          |
+| -------------------- | ----------------------------------------------- |
+| `test_aad`           | Tape against closed forms                       |
+| `test_sensitivities` | Adjoint CVA delta and vega against bumping      |
+| `test_mva`           | AAD deltas against nested bumping               |
+| `test_integration`   | Netting, CSA, XVA and wrong-way risk end to end |
+| `test_regressions`   | Previously fixed defects and input validation   |
+| `test_accuracy`      | Martingale, convergence, autocallable reference |
+
+Figures and tolerances are in [Validation](docs/VALIDATION.md). CI builds with
+GCC and Clang, runs the tests under sanitizers and smoke-tests the Python
+layer. See [CI](.github/readme/README.md).
+
+---
+
+## Project Structure
+
+| Path                       | Contents                                     |
+| -------------------------- | -------------------------------------------- |
+| `include/aadxva/aad/`      | Tape and differentiable `Number` type        |
+| `include/aadxva/market/`   | Discount and survival curves                 |
+| `include/aadxva/math/`     | Cholesky factorisation and linear solver     |
+| `include/aadxva/products/` | Options, forwards, autocallable              |
+| `include/aadxva/sim/`      | Time grid and scenario generator             |
+| `include/aadxva/xva/`      | Exposure, XVA, sensitivity, MVA, WWR engines |
+| `apps/`                    | Demo application                             |
+| `tests/`                   | Six test binaries                            |
+| `python/`                  | Bindings, demos and dashboard                |
+| `scripts/`                 | Build, test and run helpers                  |
+| `docs/`                    | Methodology and validation notes             |
+
+---
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).

@@ -6,8 +6,6 @@
 #include <memory>
 #include <string>
 
-using namespace std;
-
 namespace aadxva::products {
 
 struct PricingContext {
@@ -19,15 +17,22 @@ struct PricingContext {
 
 enum class OptionType { Call, Put };
 
+// Time-to-maturity tolerance in years. Grid times such as i * dt are not exact,
+// so anything this close to zero is treated as the maturity date itself.
+inline constexpr double kTimeEpsilon = 1e-9;
+
+// Prices are the payoff at maturity and zero afterwards.
+
 template <typename Real>
 Real blackScholes(OptionType type, Real spot, double strike, double rate,
                   Real vol, double tau) {
     using namespace aadxva::aad;
-    if (tau <= 1e-12) {
-        double intrinsic = (type == OptionType::Call)
-                               ? max(spot.value() - strike, 0.0)
-                               : max(strike - spot.value(), 0.0);
-        return Real(intrinsic);
+    if (tau < -kTimeEpsilon) return Real(0.0);
+    if (tau <= kTimeEpsilon) {
+        // Built from `spot` so that the adjoint sweep keeps the payoff derivative.
+        Real payoff = (type == OptionType::Call) ? spot - Real(strike) : Real(strike) - spot;
+        if (payoff > Real(0.0)) return payoff;
+        return Real(0.0);
     }
     Real sqrtTau(std::sqrt(tau));
     Real variance = vol * vol * Real(tau);
@@ -42,9 +47,10 @@ Real blackScholes(OptionType type, Real spot, double strike, double rate,
 
 inline double blackScholesD(OptionType type, double spot, double strike,
                             double rate, double vol, double tau) {
-    if (tau <= 1e-12) {
-        return (type == OptionType::Call) ? max(spot - strike, 0.0)
-                                          : max(strike - spot, 0.0);
+    if (tau < -kTimeEpsilon) return 0.0;
+    if (tau <= kTimeEpsilon) {
+        return (type == OptionType::Call) ? std::max(spot - strike, 0.0)
+                                          : std::max(strike - spot, 0.0);
     }
     double sqrtTau = std::sqrt(tau);
     double d1 = (std::log(spot / strike) + (rate + 0.5 * vol * vol) * tau) / (vol * sqrtTau);
@@ -59,7 +65,7 @@ inline double blackScholesD(OptionType type, double spot, double strike,
 class Trade {
 public:
     virtual ~Trade() = default;
-    virtual string name() const = 0;
+    virtual std::string name() const = 0;
     virtual size_t underlying() const = 0;
     virtual double maturity() const = 0;
     virtual double value(const PricingContext& ctx) const = 0;
@@ -72,7 +78,7 @@ public:
         : underlying_(underlying), type_(type), strike_(strike),
           maturity_(maturity), notional_(notional) {}
 
-    string name() const override {
+    std::string name() const override {
         return (type_ == OptionType::Call ? "EqCall" : "EqPut");
     }
     size_t underlying() const override { return underlying_; }
@@ -98,13 +104,13 @@ public:
         : underlying_(underlying), delivery_(deliveryPrice),
           maturity_(maturity), notional_(notional) {}
 
-    string name() const override { return "EqForward"; }
+    std::string name() const override { return "EqForward"; }
     size_t underlying() const override { return underlying_; }
     double maturity() const override { return maturity_; }
 
     double value(const PricingContext& ctx) const override {
         double tau = maturity_ - ctx.t;
-        if (tau < 0.0) return 0.0;
+        if (tau < -kTimeEpsilon) return 0.0;
         double df = std::exp(-ctx.rate * tau);
         double forward = ctx.spot / df;
         return notional_ * df * (forward - delivery_);

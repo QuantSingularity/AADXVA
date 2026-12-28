@@ -8,14 +8,17 @@ motion with a shared stochastic short rate:
     d log S_i(t) = (r(t) - q_i - 0.5 sigma_i^2) dt + sigma_i dW_i(t)
     dr(t) = a (r0 - r(t)) dt + eta dW_r(t)
 
-`W_i` and `W_r` are correlated through a user-supplied correlation matrix,
-factorised once via Cholesky. The short rate index is placed first in the
-correlation matrix by convention, followed by each equity in order. The path
-discount factor is the running integral of the simulated short rate,
-`exp(-integral of r)`, computed by trapezoidal accumulation along each path.
-This gives every trade stochastic discounting consistent with the same rate
-factor that drives its own drift, rather than a static discount curve applied
-after the fact.
+`W_i` and `W_r` are correlated through a user-supplied matrix, factorised once
+by Cholesky. An `N x N` matrix gives equity correlations only, with an
+independent rate factor. An `(N + 1) x (N + 1)` matrix places the rate factor
+first, followed by the equities in order. Any other shape is rejected.
+
+The short rate is advanced by an Euler step, and the same updated value is used
+for the equity drift and for the path discount factor, `exp(-sum of r dt)`.
+This keeps discounted equity prices martingales on the discrete grid.
+
+Paths are antithetic in pairs: path `2k + 1` uses the negated draws of path
+`2k`, for every factor and time step.
 
 ## 2. Products
 
@@ -27,18 +30,18 @@ sensitivity engines. Both instantiations execute identical control flow, so
 there is no risk of the AAD path silently pricing something different from
 the valuation path.
 
-The autocallable note is priced by Longstaff-Schwartz American Monte Carlo.
-For every path, the code first determines the realised cash flow: at each
-observation date the path either autocalls (spot at or above the autocall
-barrier, paying par plus an accrued coupon) or continues; at maturity it pays
-par if above the coupon barrier and the equity-linked loss otherwise. Given
-that realised cash flow, the conditional value at any earlier node is
-estimated by regressing the discounted realised cash flow against a degree-3
-polynomial in moneyness, evaluated at that node's simulated spot. This is the
-standard Longstaff-Schwartz regress-now-discount-later structure, adapted
-here to a single terminal cash flow per path rather than an early-exercise
-decision at every node, since an autocallable's optionality is exercised by
-the barrier condition rather than by the holder.
+Options and forwards pay at maturity and are worth zero afterwards. At maturity
+itself the adjoint pricer returns the payoff as a function of spot, so its
+derivative is preserved.
+
+The autocallable note uses a Longstaff-Schwartz style regression. Each path
+first gets its realised cash flow: it autocalls at the first observation date
+at or above the barrier, and otherwise redeems at maturity at the coupon-bearing
+amount, par, or the equity-linked loss. A path that redeems on a node is worth
+that cash flow exactly. For paths still alive, the discounted cash flow is
+regressed on a cubic polynomial in moneyness. Where all spots are equal, as at
+time zero, the conditional value is the plain average. There is no early
+exercise decision, because the barrier determines redemption.
 
 ## 3. Netting, collateral, and exposure
 

@@ -3,8 +3,6 @@
 #include <vector>
 #include <cstddef>
 
-using namespace std;
-
 namespace aadxva::aad {
 
 struct Node {
@@ -37,8 +35,8 @@ public:
         return static_cast<long>(nodes_.size()) - 1;
     }
 
-    vector<double> computeAdjoints(long outputIndex) const {
-        vector<double> adjoint(nodes_.size(), 0.0);
+    std::vector<double> computeAdjoints(long outputIndex) const {
+        std::vector<double> adjoint(nodes_.size(), 0.0);
         if (outputIndex < 0) return adjoint;
         adjoint[static_cast<size_t>(outputIndex)] = 1.0;
         for (long k = static_cast<long>(nodes_.size()) - 1; k >= 0; --k) {
@@ -52,7 +50,7 @@ public:
     }
 
 private:
-    vector<Node> nodes_;
+    std::vector<Node> nodes_;
 };
 
 inline Tape& tape() {

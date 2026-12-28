@@ -7,8 +7,6 @@
 #include <cmath>
 #include <vector>
 
-using namespace std;
-
 namespace aadxva::xva {
 
 struct CreditParams {
@@ -43,7 +41,7 @@ public:
 
     XvaResult compute(const ExposureProfiles& profUncollateralised,
                       const ExposureProfiles& profCollateralised,
-                      const vector<double>& imProfile) const {
+                      const std::vector<double>& imProfile) const {
         XvaResult r;
         size_t N = grid_.size();
 

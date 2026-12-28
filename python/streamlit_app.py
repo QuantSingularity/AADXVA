@@ -47,7 +47,9 @@ with st.sidebar:
         lookback = st.selectbox("Lookback window", ["6mo", "1y", "2y", "5y"], index=2)
     else:
         tickers = HARDCODED_TICKERS
-        st.caption("Same five-asset dataset used by aadxva_demo and python/demo.py.")
+        st.caption(
+            "Same five-asset market data as aadxva_demo, with one call per underlying."
+        )
 
     st.divider()
     counterparty_hazard = st.slider(
@@ -66,7 +68,7 @@ with st.sidebar:
     )
 
     st.divider()
-    run_clicked = st.button("Run engine", type="primary", use_container_width=True)
+    run_clicked = st.button("Run engine", type="primary", width="stretch")
 
 if "result" not in st.session_state:
     st.session_state["result"] = None
@@ -139,7 +141,7 @@ with tab_market:
                 "Strike (illustrative call)": "{:.2f}",
             }
         ),
-        use_container_width=True,
+        width="stretch",
     )
     st.metric("Flat discount rate", f"{result['rate']:.2%}")
 
@@ -156,7 +158,7 @@ with tab_market:
         aspect="auto",
     )
     fig_corr.update_layout(height=400, margin=dict(l=10, r=10, t=10, b=10))
-    st.plotly_chart(fig_corr, use_container_width=True)
+    st.plotly_chart(fig_corr, width="stretch")
 
 with tab_exposure:
     st.subheader("Discounted expected exposure and 95% PFE")
@@ -186,10 +188,10 @@ with tab_exposure:
         legend=dict(orientation="h", yanchor="bottom", y=1.02),
         margin=dict(l=10, r=10, t=40, b=10),
     )
-    st.plotly_chart(fig_exp, use_container_width=True)
+    st.plotly_chart(fig_exp, width="stretch")
     st.caption(
-        "Collateralisation under the CSA caps expected exposure at the threshold; "
-        "PFE is the 95th percentile of exposure, uncapped by the CSA in this view."
+        "The CSA reduces expected exposure to roughly the threshold plus the move "
+        "over the margin period of risk. PFE is the uncollateralised 95th percentile."
     )
 
 with tab_xva:
@@ -220,7 +222,7 @@ with tab_xva:
     )
     fig_xva = px.bar(xva_df, x="Component", y="Value", text_auto=".4f")
     fig_xva.update_layout(height=350, margin=dict(l=10, r=10, t=10, b=10))
-    st.plotly_chart(fig_xva, use_container_width=True)
+    st.plotly_chart(fig_xva, width="stretch")
 
 with tab_sens:
     st.subheader("Adjoint sensitivities vs bump-and-revalue")
@@ -247,7 +249,7 @@ with tab_sens:
         },
         index=result["tickers"],
     )
-    st.dataframe(sens_df.style.format("{:.6f}"), use_container_width=True)
+    st.dataframe(sens_df.style.format("{:.6f}"), width="stretch")
 
     max_delta_diff = max(
         abs(a - b) for a, b in zip(aad.delta_by_spot, bump.delta_by_spot)
@@ -270,7 +272,7 @@ with tab_sens:
         height=350,
         margin=dict(l=10, r=10, t=10, b=10),
     )
-    st.plotly_chart(fig_sens, use_container_width=True)
+    st.plotly_chart(fig_sens, width="stretch")
 
 with tab_mva:
     st.subheader("Forward SIMM-proxy initial margin, by AAD")
@@ -297,7 +299,7 @@ with tab_mva:
         height=400,
         margin=dict(l=10, r=10, t=10, b=10),
     )
-    st.plotly_chart(fig_im, use_container_width=True)
+    st.plotly_chart(fig_im, width="stretch")
     st.caption(
         "Every node on this profile comes from one adjoint sweep of the net risk "
         "sensitivities, not from an inner repricing loop. SimmDeltaProxy is a "

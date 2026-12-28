@@ -167,9 +167,9 @@ PYBIND11_MODULE(aadxva_py, m) {
         .def_readonly("tape_nodes", &xva::SensitivityResult::tapeNodes);
 
     py::class_<xva::AadXvaSensitivityEngine>(m, "AadXvaSensitivityEngine")
-        .def(py::init<std::vector<double>, std::vector<double>, math::Matrix, double, double>(),
+        .def(py::init<std::vector<double>, std::vector<double>, math::Matrix, double, double, double>(),
              py::arg("spots"), py::arg("vols"), py::arg("correlation"),
-             py::arg("flat_rate"), py::arg("hazard"))
+             py::arg("flat_rate"), py::arg("hazard"), py::arg("lgd") = 0.6)
         .def("add_trade", &xva::AadXvaSensitivityEngine::addTrade)
         .def("run", &xva::AadXvaSensitivityEngine::run,
              py::arg("horizon"), py::arg("steps"), py::arg("paths"), py::arg("seed"))

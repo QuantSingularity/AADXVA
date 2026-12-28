@@ -1,22 +1,10 @@
 #!/usr/bin/env bash
-# Builds AADXVA if there is no existing build, then runs the full C++ test
-# suite through ctest. Any arguments are forwarded to ctest, so you can do
-# things like:
-#   ./scripts/test.sh -R AdjointSensitivities
-#   ./scripts/test.sh --verbose
+# Builds and runs the test suite. Arguments are forwarded to ctest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/common.sh
+source scripts/common.sh
 
-if [[ ! -f build/Makefile ]]; then
-    echo "No existing build found in ./build, configuring and building first..."
-    mkdir -p build
-    (cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j"$(nproc)")
-else
-    echo "Using existing build in ./build (run scripts/build.sh for a clean rebuild)"
-    (cd build && make -j"$(nproc)")
-fi
-
-echo ""
-echo "Running test suite..."
+build_cpp
 cd build
 ctest --output-on-failure "$@"

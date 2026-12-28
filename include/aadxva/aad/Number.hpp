@@ -4,8 +4,6 @@
 
 #include <cmath>
 
-using namespace std;
-
 namespace aadxva::aad {
 
 class Number {
@@ -126,7 +124,7 @@ private:
 };
 
 inline double normalCdf(double x) {
-    return 0.5 * erfc(-x * 0.70710678118654752440);
+    return 0.5 * std::erfc(-x * 0.70710678118654752440);
 }
 inline double normalPdf(double x) {
     return 0.39894228040143267794 * std::exp(-0.5 * x * x);
