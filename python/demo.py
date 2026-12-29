@@ -11,25 +11,28 @@ def main():
     cpty = ax.SurvivalCurve(0.025)
     own = ax.SurvivalCurve(0.012)
 
-    eq0 = ax.EquityParams()
-    eq0.spot, eq0.vol = 100.0, 0.24
-    eq1 = ax.EquityParams()
-    eq1.spot, eq1.vol = 80.0, 0.28
+    equities = [ax.EquityParams(100.0, 0.24), ax.EquityParams(80.0, 0.28)]
     correlation = [[1.0, 0.30], [0.30, 1.0]]
-
-    gen = ax.ScenarioGenerator([eq0, eq1], correlation, curve)
+    gen = ax.ScenarioGenerator(equities, correlation, curve)
     grid = ax.TimeGrid(3.0, 36)
     scenarios = gen.simulate(grid, 20000, 2026)
     print(
         f"Simulated {scenarios.paths} paths x {scenarios.nodes} nodes x {scenarios.underlyings} underlyings"
     )
 
-    engine = ax.ExposureEngine(scenarios, grid, [0.24, 0.28], curve.rate)
-    engine.add_european_option(
-        ax.EuropeanOption(0, ax.OptionType.Call, 105.0, 3.0, 1.0)
-    )
-    engine.add_european_option(ax.EuropeanOption(1, ax.OptionType.Put, 78.0, 2.0, 1.0))
-    engine.add_forward(ax.EquityForward(0, 102.0, 2.0, 0.5))
+    note = ax.AutocallableSpec()
+    note.autocall_barrier, note.coupon_barrier, note.coupon = 1.05, 0.65, 0.08
+    note.observation_nodes = list(range(4, 37, 4))
+    trades = [
+        ax.Trade.option(0, ax.OptionType.Call, 105.0, 3.0),
+        ax.Trade.option(1, ax.OptionType.Put, 78.0, 2.0),
+        ax.Trade.forward(0, 102.0, 2.0, 0.5),
+        ax.Trade.autocallable(note),
+    ]
+
+    engine = ax.ExposureEngine(scenarios, grid)
+    for trade in trades:
+        engine.add_trade(trade)
 
     csa = ax.CsaParams()
     csa.collateralised = True
@@ -51,32 +54,14 @@ def main():
         f"MVA={result.mva:.5f}  Total={result.total_xva:.5f}"
     )
 
-    sens = ax.AadXvaSensitivityEngine(
-        [100.0, 80.0], [0.24, 0.28], correlation, 0.03, 0.025
-    )
-    t0 = ax.AadTradeSpec()
-    t0.underlying, t0.type, t0.strike, t0.maturity, t0.notional = (
-        0,
-        ax.OptionType.Call,
-        105.0,
-        3.0,
-        1.0,
-    )
-    t1 = ax.AadTradeSpec()
-    t1.underlying, t1.type, t1.strike, t1.maturity, t1.notional = (
-        1,
-        ax.OptionType.Put,
-        78.0,
-        2.0,
-        1.0,
-    )
-    sens.add_trade(t0)
-    sens.add_trade(t1)
-    sens_result = sens.run(3.0, 24, 6000, 77)
-    print(
-        f"\nAdjoint CVA sensitivities (one backward pass, {sens_result.tape_nodes} tape nodes, "
-        f"{sens_result.adjoint_seconds:.3f}s):"
-    )
+    settings = ax.SensitivitySettings()
+    settings.counterparty_hazard, settings.own_hazard = 0.025, 0.012
+    settings.csa = csa
+    sens = ax.AadXvaSensitivityEngine(gen.simulate(grid, 4000, 77), grid, settings)
+    for trade in trades:
+        sens.add_trade(trade)
+    sens_result = sens.run()
+    print(f"\nAdjoint CVA sensitivities ({sens_result.adjoint_seconds:.3f}s):")
     for u, (d, v) in enumerate(zip(sens_result.delta_by_spot, sens_result.vega_by_vol)):
         print(f"  underlying {u}: dCVA/dS0 = {d:+.6f}   dCVA/dVol = {v:+.6f}")
 

@@ -12,6 +12,9 @@ namespace aadxva::xva {
 struct CreditParams {
     double lgdCounterparty = 0.6;
     double lgdOwn = 0.6;
+    // Weight each default leg by the other party's survival (first to default,
+    // assuming independent default times).
+    bool bilateral = true;
 };
 
 struct FundingParams {
@@ -53,8 +56,14 @@ public:
             double epeAvg = 0.5 * (profCollateralised.discountedEpeCsa[i] + profCollateralised.discountedEpeCsa[i + 1]);
             double eneAvg = 0.5 * (profCollateralised.discountedEneCsa[i] + profCollateralised.discountedEneCsa[i + 1]);
 
-            r.cva += credit_.lgdCounterparty * epeAvg * dPd;
-            r.dva += credit_.lgdOwn * (-eneAvg) * dPo;
+            double ownAlive = credit_.bilateral
+                                  ? 0.5 * (ownCurve_.survival(t0) + ownCurve_.survival(t1))
+                                  : 1.0;
+            double cptyAlive = credit_.bilateral
+                                   ? 0.5 * (cptyCurve_.survival(t0) + cptyCurve_.survival(t1))
+                                   : 1.0;
+            r.cva += credit_.lgdCounterparty * epeAvg * dPd * ownAlive;
+            r.dva += credit_.lgdOwn * (-eneAvg) * dPo * cptyAlive;
 
             double epeUncollAvg = 0.5 * (profUncollateralised.discountedEpe[i] + profUncollateralised.discountedEpe[i + 1]);
             double eneUncollAvg = 0.5 * (profUncollateralised.discountedEne[i] + profUncollateralised.discountedEne[i + 1]);

@@ -65,25 +65,18 @@ def fetch_risk_free_rate(default=DEFAULT_RATE):
 
 
 def build_engine(tickers, spots, vols, corr, rate, atm_moneyness=1.05, maturity=2.0):
-    eq_params = []
-    for t in tickers:
-        p = ax.EquityParams()
-        p.spot, p.vol = spots[t], vols[t]
-        eq_params.append(p)
-
+    equities = [ax.EquityParams(spots[t], vols[t]) for t in tickers]
     curve = ax.DiscountCurve(rate)
-    gen = ax.ScenarioGenerator(eq_params, corr.tolist(), curve)
+    gen = ax.ScenarioGenerator(equities, corr.tolist(), curve)
     grid = ax.TimeGrid(3.0, 36)
     scenarios = gen.simulate(grid, 25000, 2026)
 
-    engine = ax.ExposureEngine(scenarios, grid, [vols[t] for t in tickers], curve.rate)
+    engine = ax.ExposureEngine(scenarios, grid)
     for i, t in enumerate(tickers):
-        engine.add_european_option(
-            ax.EuropeanOption(
-                i, ax.OptionType.Call, spots[t] * atm_moneyness, maturity, 1.0
-            )
+        engine.add_trade(
+            ax.Trade.option(i, ax.OptionType.Call, spots[t] * atm_moneyness, maturity)
         )
-    return engine, scenarios, curve
+    return engine, grid
 
 
 def main():
@@ -119,7 +112,7 @@ def main():
         .to_string()
     )
 
-    engine, scenarios, curve = build_engine(args.tickers, spots, vols, corr, rate)
+    engine, grid = build_engine(args.tickers, spots, vols, corr, rate)
 
     csa = ax.CsaParams()
     csa.collateralised = True
@@ -137,7 +130,6 @@ def main():
 
     cpty_curve = ax.SurvivalCurve(args.counterparty_hazard)
     own_curve = ax.SurvivalCurve(args.own_hazard)
-    grid = ax.TimeGrid(3.0, 36)
     calc = ax.XvaCalculator(
         grid, cpty_curve, own_curve, ax.CreditParams(), ax.FundingParams()
     )

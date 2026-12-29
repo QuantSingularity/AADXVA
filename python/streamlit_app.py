@@ -233,10 +233,8 @@ with tab_sens:
         "Wall time, adjoint sweep vs bump-and-revalue",
         f"{aad.adjoint_seconds:.4f}s vs {bump.bump_seconds:.4f}s",
         help=(
-            "One forward pass plus one backward pass, vs 2N+1 full revaluations for N "
-            "risk factors. The gap widens as the netting set grows; at this small a "
-            "number of underlyings the two can be close, or bump-and-revalue can even "
-            "be faster in wall-clock terms."
+            "One adjoint sweep per path, against 2N+1 revaluations of every path "
+            "for bumping N inputs."
         ),
     )
 
@@ -301,10 +299,9 @@ with tab_mva:
     )
     st.plotly_chart(fig_im, width="stretch")
     st.caption(
-        "Every node on this profile comes from one adjoint sweep of the net risk "
-        "sensitivities, not from an inner repricing loop. SimmDeltaProxy is a "
-        "risk-weighted quadratic form in the structure of ISDA SIMM's delta margin, "
-        "not a calibrated SIMM implementation."
+        "Every node on this profile comes from one adjoint sweep of the net delta "
+        "and vega. SimmProxy follows the shape of SIMM's delta and vega margins with "
+        "user-chosen weights. It is not a calibrated ISDA SIMM."
     )
 
 st.divider()

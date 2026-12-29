@@ -1,6 +1,6 @@
 // One check per previously shipped defect, plus input validation.
 #include "aadxva/aad/Number.hpp"
-#include "aadxva/products/Instruments.hpp"
+#include "aadxva/products/Products.hpp"
 #include "aadxva/sim/ScenarioGenerator.hpp"
 #include "aadxva/xva/AadXvaSensitivityEngine.hpp"
 #include "aadxva/xva/ExposureEngine.hpp"
@@ -64,15 +64,19 @@ int main() {
         expect(mirrored, "paths are antithetic in pairs");
     }
 
+    const sim::HullWhiteModel model{0.03, 0.1, 0.008};
+
     // Expired trades carry no value.
     {
-        EuropeanOption option(0, OptionType::Call, 100.0, 1.0);
-        EquityForward forward(0, 100.0, 1.0);
-        PricingContext after{1.25, 130.0, 0.03, 0.2};
-        PricingContext at{1.0 + 1e-12, 130.0, 0.03, 0.2};
-        expect(option.value(after) == 0.0 && forward.value(after) == 0.0,
+        auto option = Trade::option(0, OptionType::Call, 100.0, 1.0);
+        auto forward = Trade::forward(0, 100.0, 1.0);
+        auto value = [&](const Trade& trade, double t) {
+            return analyticValue<double>(trade, 130.0, 0.2, t, 0.0, 0.0, 0.0, model);
+        };
+        expect(value(option, 1.25) == 0.0 && value(forward, 1.25) == 0.0,
                "expired option and forward are worth zero");
-        expect(fabs(option.value(at) - 30.0) < 1e-9 && fabs(forward.value(at) - 30.0) < 1e-9,
+        expect(fabs(value(option, 1.0 + 1e-12) - 30.0) < 1e-9 &&
+                   fabs(value(forward, 1.0 + 1e-12) - 30.0) < 1e-9,
                "maturity date still pays off despite rounding");
     }
 
@@ -81,7 +85,8 @@ int main() {
         aad::tape().clear();
         double spot0 = (type == OptionType::Call) ? 130.0 : 70.0;
         auto spot = aad::Number::variable(spot0);
-        auto price = blackScholes<aad::Number>(type, spot, 100.0, 0.03, aad::Number(0.2), 0.0);
+        auto price = analyticValue<aad::Number>(Trade::option(0, type, 100.0, 1.0), spot,
+                                                aad::Number(0.2), 1.0, 0.0, 0.0, 0.0, model);
         auto adj = aad::tape().computeAdjoints(price.node());
         double delta = adj[static_cast<size_t>(spot.node())];
         expect(fabs(price.value() - 30.0) < 1e-12 &&
@@ -90,17 +95,18 @@ int main() {
                                         : "put delta at expiry is -1");
     }
 
-    // Bad indices fail loudly instead of reading out of bounds.
+    // Bad inputs fail loudly instead of reading out of bounds.
     {
         auto s = sim::ScenarioGenerator(eq, corr, curve).simulate(oneStep, 10, 1);
-        xva::ExposureEngine engine(s, oneStep, {0.2, 0.25, 0.3}, 0.03);
-        expectThrows(
-            [&] { engine.addTrade(make_shared<EuropeanOption>(7, OptionType::Call, 100.0, 1.0)); },
-            "exposure engine rejects an unknown underlying");
-        xva::AadXvaSensitivityEngine sens({100.0}, {0.2}, {{1.0}}, 0.03, 0.02);
-        expectThrows([&] { sens.addTrade({3, OptionType::Call, 100.0, 1.0}); },
+        xva::ExposureEngine engine(s, oneStep);
+        expectThrows([&] { engine.addTrade(Trade::option(7, OptionType::Call, 100.0, 1.0)); },
+                     "exposure engine rejects an unknown underlying");
+        xva::AadXvaSensitivityEngine sens(s, oneStep);
+        expectThrows([&] { sens.addTrade(Trade::option(3, OptionType::Call, 100.0, 1.0)); },
                      "sensitivity engine rejects an unknown underlying");
         expectThrows([] { sim::TimeGrid(1.0, 0); }, "empty time grid is rejected");
+        expectThrows([&] { engine.addTrade(Trade::autocallable({})); },
+                     "autocallable without observation dates is rejected");
     }
 
     printf(failures == 0 ? "ALL REGRESSION TESTS PASSED\n" : "REGRESSION TESTS FAILED: %d\n",

@@ -1,105 +1,69 @@
-#include "aadxva/market/Curves.hpp"
-#include "aadxva/sim/ScenarioGenerator.hpp"
+// Net delta and vega from one adjoint sweep against bumping each input.
 #include "aadxva/xva/MvaByAadEngine.hpp"
+#include "check.hpp"
+#include "fixtures.hpp"
 
+#include <cmath>
 #include <cstdio>
 
-using namespace std;
 using namespace aadxva;
-using namespace aadxva::xva;
-using namespace aadxva::products;
-
-static vector<double> nestedDeltaCash(const sim::Scenarios& s, size_t p, size_t node, double tNode,
-                                      const vector<MvaTradeSpec>& trades, const vector<double>& vols,
-                                      double rate, size_t U) {
-    vector<double> netDeltaCash(U, 0.0);
-    double bump = 1e-4;
-    for (size_t u = 0; u < U; ++u) {
-        double base = s.spot(p, node, u);
-        auto priceWithSpot = [&](double spotU) {
-            double total = 0.0;
-            for (const auto& trade : trades) {
-                double tau = trade.maturity - tNode;
-                if (tau < -kTimeEpsilon) continue;
-                double spot = (trade.underlying == u) ? spotU : s.spot(p, node, trade.underlying);
-                total += trade.notional * blackScholesD(trade.type, spot, trade.strike, rate, vols[trade.underlying], tau);
-            }
-            return total;
-        };
-        double up = priceWithSpot(base * (1.0 + bump));
-        double dn = priceWithSpot(base * (1.0 - bump));
-        double dVdS = (up - dn) / (2 * bump * base);
-        netDeltaCash[u] = dVdS * base;
-    }
-    return netDeltaCash;
-}
 
 int main() {
-    printf("MVA-by-AAD engine validation (avoids nested simulation)\n");
+    const Book book;
+    const auto scenarios = book.simulate(200, 7);
+    xva::MvaByAadEngine engine(scenarios, book.grid);
+    xva::PathValuer valuer(scenarios, book.grid);
+    for (const auto& trade : book.trades()) {
+        engine.addTrade(trade);
+        valuer.addTrade(trade);
+    }
 
-    vector<sim::EquityParams> eq = {{100.0, 0.22}, {80.0, 0.28}};
-    math::Matrix corr = {{1.0, 0.30}, {0.30, 1.0}};
-    market::DiscountCurve curve(0.03);
-    sim::ScenarioGenerator gen(eq, corr, curve);
-    sim::TimeGrid grid(2.0, 8);
-    auto scenarios = gen.simulate(grid, 500, 7);
-
-    vector<MvaTradeSpec> trades = {
-        {0, OptionType::Call, 105.0, 2.0, 1.0},
-        {1, OptionType::Put, 78.0, 1.5, 1.0},
+    auto value = [&](size_t p, size_t n, const std::vector<double>& spot,
+                     const std::vector<double>& vol) {
+        double total = 0.0;
+        for (const auto& trade : valuer.trades()) {
+            const size_t u = trade.underlying;
+            if (trade.kind != products::TradeKind::Autocallable)
+                total += valuer.optionValue<double>(trade, p, n, spot[u], vol[u]);
+            else if (products::redemption(trade.autocallSpec, scenarios, p).node > n)
+                total += valuer.surfaceValue<double>(trade, n, spot[u], vol[u]);
+        }
+        return total;
     };
-    vector<double> vols = {0.22, 0.28};
 
-    MvaByAadEngine engine;
-    for (auto& t : trades) engine.addTrade(t);
-
-    SimmDeltaProxy simm({0.20, 0.24}, corr);
-    market::SurvivalCurve cpty(0.02), own(0.01);
-
-    auto result = engine.run(scenarios, grid, vols, 0.03, simm, cpty, own, 0.010);
-
-    printf("  Forward IM profile:\n");
-    for (size_t i = 0; i < grid.size(); ++i)
-        printf("    t=%.3f  IM=%.6f\n", grid[i], result.forwardImProfile[i]);
-    printf("  MVA = %.6f\n", result.mva);
-    printf("  AAD wall time for full IM profile: %.4fs\n", result.aadSeconds);
-
-    int failures = 0;
-    for (size_t node : {2u, 4u, 6u}) {
-        double tNode = grid[node];
-        for (size_t p : {3u, 77u, 210u}) {
-
-            using namespace aad;
-            tape().clear();
-            vector<Number> spot(2);
-            spot[0] = Number::variable(scenarios.spot(p, node, 0));
-            spot[1] = Number::variable(scenarios.spot(p, node, 1));
-            Number portfolioValue(0.0);
-            for (const auto& trade : trades) {
-                double tau = trade.maturity - tNode;
-                if (tau < -kTimeEpsilon) continue;
-                Number price = blackScholes<Number>(trade.type, spot[trade.underlying], trade.strike, 0.03,
-                                                     Number(vols[trade.underlying]), tau);
-                portfolioValue = portfolioValue + Number(trade.notional) * price;
+    double worstDelta = 0.0, worstVega = 0.0;
+    for (size_t p : {0u, 7u, 63u, 150u}) {
+        for (size_t n : {0u, 3u, 10u, 16u, 23u}) {
+            auto risk = engine.netRisk(p, n);
+            std::vector<double> spot(3), vol(3);
+            for (size_t u = 0; u < 3; ++u) {
+                spot[u] = scenarios.spot(p, n, u);
+                vol[u] = scenarios.equities[u].vol;
             }
-            auto adj = tape().computeAdjoints(portfolioValue.node());
-            vector<double> aadDelta(2);
-            aadDelta[0] = adj[static_cast<size_t>(spot[0].node())] * scenarios.spot(p, node, 0);
-            aadDelta[1] = adj[static_cast<size_t>(spot[1].node())] * scenarios.spot(p, node, 1);
-
-            auto nested = nestedDeltaCash(scenarios, p, node, tNode, trades, vols, 0.03, 2);
-
-            for (size_t u = 0; u < 2; ++u) {
-                double diff = fabs(aadDelta[u] - nested[u]);
-                double tol = 1e-4 * (fabs(nested[u]) + 1e-2);
-                bool ok = diff < tol;
-                printf("  [%s] node=%zu path=%zu u=%zu  aad=%+.6f nested=%+.6f diff=%.2e\n",
-                       ok ? "PASS" : "FAIL", node, p, u, aadDelta[u], nested[u], diff);
-                if (!ok) ++failures;
+            for (size_t u = 0; u < 3; ++u) {
+                auto up = spot, down = spot;
+                double h = 1e-5 * spot[u];
+                up[u] += h;
+                down[u] -= h;
+                double delta = (value(p, n, up, vol) - value(p, n, down, vol)) / (2 * h) * spot[u];
+                auto upVol = vol, downVol = vol;
+                upVol[u] += 1e-3;
+                downVol[u] -= 1e-3;
+                double vega =
+                    (value(p, n, spot, upVol) - value(p, n, spot, downVol)) / 2e-3 * vol[u];
+                worstDelta = std::max(worstDelta, std::fabs(delta - risk.deltaCash[u]) /
+                                                      (std::fabs(delta) + 1.0));
+                worstVega = std::max(worstVega, std::fabs(vega - risk.vegaCash[u]) /
+                                                    (std::fabs(vega) + 1.0));
             }
         }
     }
+    std::printf("worst relative error: delta %.2e, vega %.2e\n", worstDelta, worstVega);
+    expect(worstDelta < 1e-5, "net delta cash matches bumping");
+    expect(worstVega < 1e-3, "net vega cash matches bumping");
 
-    printf(failures == 0 ? "ALL MVA TESTS PASSED\n" : "MVA TESTS FAILED: %d\n", failures);
+    xva::SimmProxy simm({0.2, 0.24, 0.16}, book.correlation, {0.05, 0.05, 0.05});
+    auto result = engine.run(simm, market::SurvivalCurve(0.025), market::SurvivalCurve(0.012), 0.01);
+    expect(std::isfinite(result.mva) && result.mva > 0.0, "MVA is finite and positive");
     return failures == 0 ? 0 : 1;
 }

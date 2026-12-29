@@ -1,6 +1,6 @@
 #pragma once
 
-#include "aadxva/math/LinearAlgebra.hpp"
+#include "aadxva/products/Products.hpp"
 #include "aadxva/sim/ScenarioGenerator.hpp"
 #include "aadxva/sim/TimeGrid.hpp"
 
@@ -11,130 +11,195 @@
 
 namespace aadxva::products {
 
-struct AutocallableSpec {
-    size_t underlying = 0;
-    double initialSpot = 100.0;
-    double autocallBarrier = 1.0;
-    double couponBarrier = 0.7;
-    double coupon = 0.06;
-    double notional = 1.0;
-    std::vector<size_t> observationNodes;
+inline void validate(const AutocallableSpec& spec, const sim::TimeGrid& grid) {
+    const auto& obs = spec.observationNodes;
+    if (obs.empty() || obs.front() == 0 || obs.back() >= grid.size() ||
+        !std::is_sorted(obs.begin(), obs.end()) ||
+        std::adjacent_find(obs.begin(), obs.end()) != obs.end() || !(spec.initialSpot > 0.0))
+        throw std::invalid_argument("Autocallable: invalid specification");
+}
+
+// Redemption node and cash flow realised on each path.
+struct Redemption {
+    size_t node = 0;
+    double cash = 0.0;
 };
 
-class AutocallablePricer {
+inline Redemption redemption(const AutocallableSpec& spec, const sim::Scenarios& s, size_t p) {
+    const auto& obs = spec.observationNodes;
+    double level = 0.0;
+    for (size_t k = 0; k < obs.size(); ++k) {
+        level = s.spot(p, obs[k], spec.underlying) / spec.initialSpot;
+        if (level >= spec.autocallBarrier)
+            return {obs[k], spec.notional * (1.0 + spec.coupon * static_cast<double>(k + 1))};
+    }
+    return {obs.back(), spec.notional * (level >= spec.couponBarrier ? 1.0 : level)};
+}
+
+// Conditional values on the simulated paths, by Longstaff-Schwartz style local
+// regression: live paths are bucketed by moneyness and each bucket fits a plane
+// in moneyness and the rate factor.
+inline std::vector<double> regressionValues(const AutocallableSpec& spec, const sim::Scenarios& s,
+                                            const sim::TimeGrid& grid) {
+    validate(spec, grid);
+    if (spec.underlying >= s.underlyings)
+        throw std::invalid_argument("Autocallable: unknown underlying");
+    const size_t terms = s.model.vol > 0.0 ? 3 : 2;
+
+    std::vector<Redemption> paid(s.paths);
+    for (size_t p = 0; p < s.paths; ++p) paid[p] = redemption(spec, s, p);
+
+    struct Sample {
+        double m, x, y;
+        size_t path;
+    };
+    std::vector<double> value(s.paths * grid.size(), 0.0);
+    std::vector<Sample> alive;
+    for (size_t node = 0; node < grid.size(); ++node) {
+        alive.clear();
+        for (size_t p = 0; p < s.paths; ++p) {
+            if (paid[p].node == node) value[s.at(p, node)] = paid[p].cash;
+            if (paid[p].node <= node) continue;
+            alive.push_back({s.spot(p, node, spec.underlying) / spec.initialSpot,
+                             s.factor(p, node),
+                             paid[p].cash * std::exp(s.integratedRate(p, node) -
+                                                     s.integratedRate(p, paid[p].node)),
+                             p});
+        }
+        if (alive.empty()) continue;
+        std::sort(alive.begin(), alive.end(),
+                  [](const Sample& a, const Sample& b) { return a.m < b.m; });
+
+        // With no spread in spot (time zero) every path gets the overall mean.
+        const bool noSpread = alive.back().m - alive.front().m < 1e-8;
+        const size_t buckets =
+            noSpread ? 1 : std::max<size_t>(1, std::min<size_t>(12, alive.size() / 500));
+        for (size_t k = 0; k < buckets; ++k) {
+            const size_t first = k * alive.size() / buckets;
+            const size_t last = (k + 1) * alive.size() / buckets;
+            const double count = static_cast<double>(last - first);
+            double mm = 0.0, mx = 0.0, my = 0.0;
+            for (size_t i = first; i < last; ++i) {
+                mm += alive[i].m / count;
+                mx += alive[i].x / count;
+                my += alive[i].y / count;
+            }
+            // Centred normal equations. With no spread the fit is the mean.
+            double smm = 0.0, sxx = 0.0, smx = 0.0, smy = 0.0, sxy = 0.0;
+            for (size_t i = first; i < last; ++i) {
+                double dm = alive[i].m - mm, dx = alive[i].x - mx, dy = alive[i].y - my;
+                smm += dm * dm;
+                sxx += dx * dx;
+                smx += dm * dx;
+                smy += dm * dy;
+                sxy += dx * dy;
+            }
+            double bm = 0.0, bx = 0.0;
+            const bool spread = last - first >= 3 * terms && smm > 1e-12 * count;
+            const double det = smm * sxx - smx * smx;
+            if (spread && terms == 3 && det > 1e-12 * smm * sxx) {
+                bm = (smy * sxx - sxy * smx) / det;
+                bx = (sxy * smm - smy * smx) / det;
+            } else if (spread) {
+                bm = smy / smm;
+            }
+            for (size_t i = first; i < last; ++i)
+                value[s.at(alive[i].path, node)] =
+                    my + bm * (alive[i].m - mm) + bx * (alive[i].x - mx);
+        }
+    }
+    return value;
+}
+
+// Conditional value of a live note at every grid node, by quadrature over
+// log(S / initialSpot) with a flat rate. Used by the adjoint engines.
+class AutocallableSurface {
 public:
-    AutocallablePricer(AutocallableSpec spec, market::DiscountCurve curve)
-        : spec_(std::move(spec)), curve_(curve) {}
+    AutocallableSurface(const AutocallableSpec& spec, const sim::TimeGrid& grid, double rate,
+                        double dividend, double sigma) {
+        validate(spec, grid);
+        initial_ = spec.initialSpot;
+        const auto& obs = spec.observationNodes;
+        values_.assign(grid.size(), std::vector<double>(kPoints, 0.0));
 
-    std::vector<std::vector<double>> conditionalValues(const sim::Scenarios& s,
-                                             const sim::TimeGrid& grid) const {
-        size_t P = s.paths;
-        size_t N = grid.size();
-        std::vector<std::vector<double>> value(P, std::vector<double>(N, 0.0));
+        auto cash = [&](size_t k) {
+            return spec.notional * (1.0 + spec.coupon * static_cast<double>(k + 1));
+        };
+        const double callAt = std::log(spec.autocallBarrier);
+        // Fraction of the cell around x that lies at or above a barrier.
+        auto above = [](double x, double barrier) {
+            return std::clamp((x + kStep / 2 - barrier) / kStep, 0.0, 1.0);
+        };
 
-        std::vector<long> redeemNode(P, -1);
-        std::vector<double> redeemCashAtNode(P, 0.0);
+        std::vector<double> post(kPoints);
+        for (size_t i = 0; i < kPoints; ++i) {
+            double x = coordinate(i);
+            double up = above(x, callAt);
+            double par = above(x, std::log(spec.couponBarrier));
+            double below = par * spec.notional + (1.0 - par) * spec.notional * std::exp(x);
+            post[i] = up * cash(obs.size() - 1) + (1.0 - up) * below;
+        }
 
-        double autocallLevel = spec_.autocallBarrier * spec_.initialSpot;
-        double couponLevel = spec_.couponBarrier * spec_.initialSpot;
-        size_t u = spec_.underlying;
-        if (u >= s.underlyings)
-            throw std::invalid_argument("AutocallablePricer: unknown underlying");
-        if (spec_.observationNodes.empty() || spec_.observationNodes.back() >= N ||
-            !std::is_sorted(spec_.observationNodes.begin(), spec_.observationNodes.end()))
-            throw std::invalid_argument("AutocallablePricer: invalid observation nodes");
-
-        for (size_t p = 0; p < P; ++p) {
-            bool redeemed = false;
-            for (size_t k = 0; k < spec_.observationNodes.size(); ++k) {
-                size_t node = spec_.observationNodes[k];
-                double spot = s.spot(p, node, u);
-                bool isMaturity = (k + 1 == spec_.observationNodes.size());
-                if (!isMaturity) {
-                    if (spot >= autocallLevel) {
-                        double cash = spec_.notional * (1.0 + spec_.coupon * (k + 1));
-                        redeemNode[p] = static_cast<long>(node);
-                        redeemCashAtNode[p] = cash;
-                        redeemed = true;
-                        break;
-                    }
-                } else {
-                    double cash;
-                    if (spot >= autocallLevel) {
-                        cash = spec_.notional * (1.0 + spec_.coupon * (k + 1));
-                    } else if (spot >= couponLevel) {
-                        cash = spec_.notional;
-                    } else {
-                        cash = spec_.notional * (spot / spec_.initialSpot);
-                    }
-                    redeemNode[p] = static_cast<long>(node);
-                    redeemCashAtNode[p] = cash;
-                    redeemed = true;
+        for (size_t k = obs.size(); k-- > 0;) {
+            size_t first = k == 0 ? 0 : obs[k - 1];
+            for (size_t node = first; node < obs[k]; ++node)
+                values_[node] = discountedExpectation(post, grid[obs[k]] - grid[node], rate,
+                                                      dividend, sigma);
+            if (k > 0) {
+                for (size_t i = 0; i < kPoints; ++i) {
+                    double up = above(coordinate(i), callAt);
+                    post[i] = up * cash(k - 1) + (1.0 - up) * values_[obs[k - 1]][i];
                 }
             }
-            if (!redeemed) {
-                redeemNode[p] = static_cast<long>(spec_.observationNodes.back());
-                redeemCashAtNode[p] = spec_.notional;
-            }
         }
+    }
 
-        // Paths that redeem on this node are worth exactly their cash flow. Only
-        // paths still alive afterwards enter the continuation-value regression.
-        double flatRate = curve_.rate();
-        for (size_t node = 0; node < N; ++node) {
-            double tNode = grid[node];
-            std::vector<double> xs;
-            std::vector<double> ys;
-            std::vector<size_t> alive;
-            for (size_t p = 0; p < P; ++p) {
-                size_t rn = static_cast<size_t>(redeemNode[p]);
-                if (rn == node) value[p][node] = redeemCashAtNode[p];
-                if (rn <= node) continue;
-                double pv = redeemCashAtNode[p] * std::exp(-flatRate * (grid[rn] - tNode));
-                alive.push_back(p);
-                xs.push_back(s.spot(p, node, u) / spec_.initialSpot);
-                ys.push_back(pv);
-            }
-            if (alive.empty()) continue;
-
-            // A regression needs spread in x. At the first node every path has the
-            // same spot, so the conditional value there is the plain average.
-            auto range = std::minmax_element(xs.begin(), xs.end());
-            if (xs.size() < 8 || *range.second - *range.first < 1e-8) {
-                double mean = 0.0;
-                for (double y : ys) mean += y;
-                mean /= static_cast<double>(ys.size());
-                for (size_t p : alive) value[p][node] = mean;
-                continue;
-            }
-            auto beta = regress(xs, ys);
-            for (size_t k = 0; k < alive.size(); ++k)
-                value[alive[k]][node] = evalBasis(beta, xs[k]);
-        }
-        return value;
+    // Cubic interpolation. `delta` receives the derivative with respect to spot.
+    double value(size_t node, double spot, double* delta = nullptr) const {
+        double pos = (std::log(spot / initial_) + kHalfWidth) / kStep;
+        pos = std::clamp(pos, 1.0, static_cast<double>(kPoints - 3));
+        size_t i = static_cast<size_t>(pos);
+        double f = pos - static_cast<double>(i);
+        const auto& v = values_[node];
+        double m1 = 0.5 * (v[i + 1] - v[i - 1]), m2 = 0.5 * (v[i + 2] - v[i]);
+        double c2 = 3 * (v[i + 1] - v[i]) - 2 * m1 - m2;
+        double c3 = 2 * (v[i] - v[i + 1]) + m1 + m2;
+        if (delta) *delta = (m1 + f * (2 * c2 + 3 * c3 * f)) / kStep / spot;
+        return v[i] + f * (m1 + f * (c2 + f * c3));
     }
 
 private:
-    static std::vector<double> regress(const std::vector<double>& xs, const std::vector<double>& ys) {
-        const size_t deg = 4;
-        math::Matrix a(deg, math::Vector(deg, 0.0));
-        math::Vector b(deg, 0.0);
-        for (size_t i = 0; i < xs.size(); ++i) {
-            double basis[deg] = {1.0, xs[i], xs[i] * xs[i], xs[i] * xs[i] * xs[i]};
-            for (size_t r = 0; r < deg; ++r) {
-                b[r] += basis[r] * ys[i];
-                for (size_t c = 0; c < deg; ++c) a[r][c] += basis[r] * basis[c];
-            }
+    static constexpr double kStep = 0.005;
+    static constexpr double kHalfWidth = 3.0;
+    static constexpr size_t kPoints = 1201;
+
+    static double coordinate(size_t i) { return -kHalfWidth + kStep * static_cast<double>(i); }
+
+    static std::vector<double> discountedExpectation(const std::vector<double>& next, double dt,
+                                                     double rate, double dividend, double sigma) {
+        const double mu = (rate - dividend - 0.5 * sigma * sigma) * dt;
+        const double sd = sigma * std::sqrt(dt);
+        const long reach = static_cast<long>((6 * sd + std::fabs(mu)) / kStep) + 1;
+        std::vector<double> weight;
+        for (long d = -reach; d <= reach; ++d) {
+            double mid = static_cast<double>(d) * kStep - mu;
+            weight.push_back(aad::normalCdf((mid + kStep / 2) / sd) -
+                             aad::normalCdf((mid - kStep / 2) / sd));
         }
-        return math::solve(a, b);
+        std::vector<double> out(kPoints);
+        const long last = static_cast<long>(kPoints) - 1;
+        for (long i = 0; i <= last; ++i) {
+            double sum = 0.0;
+            for (long d = -reach; d <= reach; ++d)
+                sum += weight[static_cast<size_t>(d + reach)] *
+                       next[static_cast<size_t>(std::clamp(i + d, 0L, last))];
+            out[static_cast<size_t>(i)] = std::exp(-rate * dt) * sum;
+        }
+        return out;
     }
 
-    static double evalBasis(const std::vector<double>& beta, double x) {
-        return beta[0] + beta[1] * x + beta[2] * x * x + beta[3] * x * x * x;
-    }
-
-    AutocallableSpec spec_;
-    market::DiscountCurve curve_;
+    double initial_ = 100.0;
+    std::vector<std::vector<double>> values_;
 };
 
 }

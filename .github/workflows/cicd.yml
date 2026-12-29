@@ -79,6 +79,8 @@ jobs:
           python-version: "3.12"
       - run: pip install -r python/requirements.txt
       - run: bash scripts/run_python_demo.sh
+      - name: Cross-validate against QuantLib
+        run: python3 python/validation/cross_validate.py
       - name: Dashboard smoke test
         working-directory: python
         run: |

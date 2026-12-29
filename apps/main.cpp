@@ -1,11 +1,11 @@
 #include "aadxva/market/Curves.hpp"
 #include "aadxva/products/Autocallable.hpp"
-#include "aadxva/products/Instruments.hpp"
+#include "aadxva/products/Products.hpp"
 #include "aadxva/sim/ScenarioGenerator.hpp"
 #include "aadxva/xva/AadXvaSensitivityEngine.hpp"
 #include "aadxva/xva/ExposureEngine.hpp"
 #include "aadxva/xva/MvaByAadEngine.hpp"
-#include "aadxva/xva/SimmDeltaProxy.hpp"
+#include "aadxva/xva/SimmProxy.hpp"
 #include "aadxva/xva/WrongWayRiskEngine.hpp"
 #include "aadxva/xva/XvaCalculator.hpp"
 
@@ -55,29 +55,28 @@ int main() {
     printf("  Simulating %zu paths on a %zu-node grid over 3.0y ...\n", paths, grid.size());
     auto scenarios = gen.simulate(grid, paths, 2026);
 
-    ExposureEngine engine(scenarios, grid, vols, curve.rate());
-    engine.addTrade(make_shared<EuropeanOption>(0, OptionType::Call, 105.0, 3.0, 1.0));
-    engine.addTrade(make_shared<EuropeanOption>(1, OptionType::Put, 78.0, 2.0, 1.0));
-    engine.addTrade(make_shared<EuropeanOption>(2, OptionType::Call, 125.0, 2.5, 0.75));
-    engine.addTrade(make_shared<EuropeanOption>(3, OptionType::Put, 55.0, 1.5, 1.0));
-    engine.addTrade(make_shared<EquityForward>(4, 148.0, 3.0, 0.5));
-    engine.addTrade(make_shared<EquityForward>(0, 102.0, 2.0, 0.5));
-
     AutocallableSpec autoSpec;
     autoSpec.underlying = 0;
     autoSpec.initialSpot = 100.0;
     autoSpec.autocallBarrier = 1.05;
     autoSpec.couponBarrier = 0.65;
     autoSpec.coupon = 0.08;
-    autoSpec.notional = 1.0;
     for (size_t i = 4; i < grid.size(); i += 4) autoSpec.observationNodes.push_back(i);
-    if (autoSpec.observationNodes.back() != grid.size() - 1)
-        autoSpec.observationNodes.push_back(grid.size() - 1);
-    AutocallablePricer autoPricer(autoSpec, curve);
-    auto autoValues = autoPricer.conditionalValues(scenarios, grid);
-    engine.addPrecomputed(autoValues);
 
-    printf("  Trades: 4 vanilla options, 2 forwards, 1 autocallable note (barrier at 105%%, regression-priced)\n");
+    // One netting set, used by every engine below.
+    const vector<Trade> trades = {
+        Trade::option(0, OptionType::Call, 105.0, 3.0),
+        Trade::option(1, OptionType::Put, 78.0, 2.0),
+        Trade::option(2, OptionType::Call, 125.0, 2.5, 0.75),
+        Trade::option(3, OptionType::Put, 55.0, 1.5),
+        Trade::forward(4, 148.0, 3.0, 0.5),
+        Trade::forward(0, 102.0, 2.0, 0.5),
+        Trade::autocallable(autoSpec),
+    };
+    ExposureEngine engine(scenarios, grid);
+    for (const auto& trade : trades) engine.addTrade(trade);
+
+    printf("  Trades: 4 vanilla options, 2 forwards, 1 autocallable note (barrier at 105%%)\n");
 
     section("2. Exposure profiles (uncollateralised vs CSA-collateralised)");
 
@@ -93,7 +92,7 @@ int main() {
                grid[i], profUncoll.ee[i], profColl.discountedEpeCsa[i], profColl.pfe[i]);
     }
 
-    section("3. CVA / DVA / FVA / MVA (variance-proxy IM)");
+    section("3. CVA / DVA (bilateral) / FVA / MVA (regression IM)");
 
     CreditParams credit;
     FundingParams funding;
@@ -104,86 +103,53 @@ int main() {
     printf("  DVA            = %10.5f\n", xva.dva);
     printf("  FCA / FBA      = %10.5f / %10.5f\n", xva.fca, xva.fba);
     printf("  FVA            = %10.5f\n", xva.fva);
-    printf("  MVA (variance) = %10.5f\n", xva.mva);
+    printf("  MVA (regress.) = %10.5f\n", xva.mva);
     printf("  ---------------------------\n");
     printf("  Total XVA      = %10.5f\n", xva.totalXva);
 
-    section("4. Adjoint CVA sensitivities: one backward pass vs bump-and-revalue");
-    printf("  Sections 4 and 5 use a book of five European options, one per underlying,\n");
-    printf("  not the netting set above.\n");
+    section("4. Adjoint CVA sensitivities: backward pass vs bump-and-revalue");
 
-    AadXvaSensitivityEngine aadEng(
-        {100.0, 80.0, 120.0, 60.0, 150.0}, vols, corr, curve.rate(), cptyCurve.hazard());
-    AadXvaSensitivityEngine bumpEng(
-        {100.0, 80.0, 120.0, 60.0, 150.0}, vols, corr, curve.rate(), cptyCurve.hazard());
-    auto addSameTrades = [](AadXvaSensitivityEngine& e) {
-        e.addTrade({0, OptionType::Call, 105.0, 3.0, 1.0});
-        e.addTrade({1, OptionType::Put, 78.0, 2.0, 1.0});
-        e.addTrade({2, OptionType::Call, 125.0, 2.5, 0.75});
-        e.addTrade({3, OptionType::Put, 55.0, 1.5, 1.0});
-        e.addTrade({4, OptionType::Call, 148.0, 3.0, 0.5});
-    };
-    addSameTrades(aadEng);
-    addSameTrades(bumpEng);
-
-    size_t sensPaths = 6000;
-    int sensSteps = 24;
-    auto aadResult = aadEng.run(3.0, sensSteps, sensPaths, 77);
-    auto bumpResult = bumpEng.runBumpAndRevalue(3.0, sensSteps, sensPaths, 77);
+    // A smaller simulation for the sensitivities, on the same netting set and CSA.
+    auto sensScenarios = gen.simulate(grid, 6000, 77);
+    SensitivitySettings settings;
+    settings.counterpartyHazard = cptyCurve.hazard();
+    settings.ownHazard = ownCurve.hazard();
+    settings.csa = coll;
+    AadXvaSensitivityEngine sens(sensScenarios, grid, settings);
+    for (const auto& trade : trades) sens.addTrade(trade);
+    auto aadResult = sens.run();
+    auto bumpResult = sens.runBumpAndRevalue();
 
     printf("  CVA (adjoint path)          = %.6f\n", aadResult.cva);
     printf("  CVA (bump-and-revalue path) = %.6f\n", bumpResult.cva);
-    printf("  Tape nodes for one full backward pass: %zu\n", aadResult.tapeNodes);
-    printf("  %-14s %-14s %-14s %-14s\n", "underlying", "dCVA/dS0", "dCVA/dVol", "");
-    for (size_t u = 0; u < 5; ++u) {
-        printf("  %-14zu %-14.6f %-14.6f\n", u, aadResult.deltaBySpot[u], aadResult.vegaByVol[u]);
+    printf("  %-11s %-14s %-14s %-14s %-14s\n", "underlying", "dCVA/dS0", "bumped",
+           "dCVA/dVol", "bumped");
+    for (size_t u = 0; u < eq.size(); ++u) {
+        printf("  %-11zu %-14.6f %-14.6f %-14.6f %-14.6f\n", u, aadResult.deltaBySpot[u],
+               bumpResult.deltaBySpot[u], aadResult.vegaByVol[u], bumpResult.vegaByVol[u]);
     }
-    printf("  Wall time: adjoint sweep = %.4fs (1 forward + 1 backward pass, all 10 sensitivities)\n",
-           aadResult.adjointSeconds);
-    printf("  Wall time: bump-and-revalue = %.4fs (11 full revaluations for the same 10 sensitivities)\n",
-           bumpResult.bumpSeconds);
-    printf("  Speedup at 5 underlyings: %.2fx. This ratio grows roughly linearly with the number of\n",
+    printf("  Wall time: adjoint %.3fs, bump-and-revalue %.3fs (%.2fx)\n",
+           aadResult.adjointSeconds, bumpResult.bumpSeconds,
            bumpResult.bumpSeconds / aadResult.adjointSeconds);
-    printf("  risk factors, since bump-and-revalue needs 2N+1 valuations for N factors while the\n");
-    printf("  adjoint sweep stays at a small constant multiple of one valuation regardless of N.\n");
 
     section("5. MVA by AAD: forward SIMM-proxy IM without nested simulation");
 
-    MvaByAadEngine mvaEngine;
-    mvaEngine.addTrade({0, OptionType::Call, 105.0, 3.0, 1.0});
-    mvaEngine.addTrade({1, OptionType::Put, 78.0, 2.0, 1.0});
-    mvaEngine.addTrade({2, OptionType::Call, 125.0, 2.5, 0.75});
-    mvaEngine.addTrade({3, OptionType::Put, 55.0, 1.5, 1.0});
-    mvaEngine.addTrade({4, OptionType::Call, 148.0, 3.0, 0.5});
+    MvaByAadEngine mvaEngine(scenarios, grid);
+    for (const auto& trade : trades) mvaEngine.addTrade(trade);
+    SimmProxy simm({0.20, 0.24, 0.16, 0.28, 0.18}, corr, {0.05, 0.05, 0.05, 0.05, 0.05});
+    auto mvaResult = mvaEngine.run(simm, cptyCurve, ownCurve, funding.mvaFundingSpread);
 
-    SimmDeltaProxy simm({0.20, 0.24, 0.16, 0.28, 0.18}, corr);
-    auto mvaResult = mvaEngine.run(scenarios, grid, vols, curve.rate(), simm, cptyCurve, ownCurve,
-                                   funding.mvaFundingSpread);
-
-    printf("  %-8s %-14s\n", "t", "Forward IM (SIMM-proxy)");
+    printf("  %-8s %-14s\n", "t", "Discounted expected IM");
     for (size_t i = 0; i < grid.size(); i += 4) {
         printf("  %-8.2f %-14.4f\n", grid[i], mvaResult.forwardImProfile[i]);
     }
     printf("  MVA = %.6f\n", mvaResult.mva);
-    printf("  Wall time for full forward IM profile (%zu nodes x %zu paths, one AAD sweep each): %.4fs\n",
-           grid.size(), paths, mvaResult.aadSeconds);
-    printf("  A brute-force nested simulation computing the same profile would reprice under a bump\n");
-    printf("  for every one of %zu risk factors, at every node, for every path: this engine instead\n", eq.size());
-    printf("  gets the full sensitivity vector from the trade valuation it already had to compute.\n");
+    printf("  Wall time (%zu nodes x %zu paths, one adjoint sweep each): %.2fs\n", grid.size(),
+           paths, mvaResult.aadSeconds);
 
     section("6. Wrong-way risk: correlating counterparty hazard with the exposure driver");
 
-    vector<vector<double>> equityShock(paths, vector<double>(grid.size() - 1, 0.0));
-    for (size_t p = 0; p < paths; ++p) {
-        for (size_t i = 0; i + 1 < grid.size(); ++i) {
-            double dt = grid.dt(i);
-            double s0 = scenarios.spot(p, i, 0), s1 = scenarios.spot(p, i + 1, 0);
-            double r = curve.rate();
-            double sigma = vols[0];
-            double dlog = std::log(s1 / s0) - (r - 0.5 * sigma * sigma) * dt;
-            equityShock[p][i] = dlog / (sigma * std::sqrt(dt));
-        }
-    }
+    const auto equityShock = WrongWayRiskEngine::equityShocks(scenarios, grid, 0);
     vector<vector<double>> discExposure(paths, vector<double>(grid.size(), 0.0));
     const auto& portfolio = engine.portfolioValues();
     for (size_t p = 0; p < paths; ++p)
@@ -196,13 +162,13 @@ int main() {
     WrongWayRiskEngine wwrEngine(wwrParams);
     auto hazardWwr = wwrEngine.simulateHazardPaths(grid, equityShock, 555);
     auto survivalWwr = WrongWayRiskEngine::survivalFromHazard(grid, hazardWwr);
-    double cvaWwr = wwrEngine.cvaWithWrongWayRisk(grid, discExposure, survivalWwr, credit.lgdCounterparty);
+    double cvaWwr = wwrEngine.cvaWithWrongWayRisk(grid, discExposure, survivalWwr, credit.lgdCounterparty, ownCurve.hazard());
 
     CirHazardParams indepParams = wwrParams; indepParams.correlationWithEquity = 0.0;
     WrongWayRiskEngine indepEngine(indepParams);
     auto hazardIndep = indepEngine.simulateHazardPaths(grid, equityShock, 555);
     auto survivalIndep = WrongWayRiskEngine::survivalFromHazard(grid, hazardIndep);
-    double cvaIndep = indepEngine.cvaWithWrongWayRisk(grid, discExposure, survivalIndep, credit.lgdCounterparty);
+    double cvaIndep = indepEngine.cvaWithWrongWayRisk(grid, discExposure, survivalIndep, credit.lgdCounterparty, ownCurve.hazard());
 
     printf("  This netting set is net long underlying 0 (call, forward, autocallable all gain when\n");
     printf("  it rises), so its wrong-way direction is positive equity-hazard correlation.\n");

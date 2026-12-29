@@ -3,10 +3,10 @@
 **Adjoint automatic differentiation XVA engine for equity derivatives, in C++20.**
 
 AADXVA is a Monte Carlo counterparty risk engine for an equity derivatives
-netting set. It simulates equity paths under a stochastic short rate, builds
+netting set. It simulates equities under a Hull-White short rate, builds
 exposure profiles under a CSA, and computes CVA, DVA, FVA and MVA. A
 hand-written reverse-mode AAD tape produces CVA sensitivities and forward
-SIMM-proxy margin without bumping each risk factor.
+SIMM-style margin without bumping each risk factor.
 
 [![CI](https://github.com/QuantSingularity/AADXVA/actions/workflows/cicd.yml/badge.svg)](https://github.com/QuantSingularity/AADXVA/actions/workflows/cicd.yml)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
@@ -14,12 +14,13 @@ SIMM-proxy margin without bumping each risk factor.
 
 | Capability     | Details                                                             |
 | -------------- | ------------------------------------------------------------------- |
-| Products       | European options, forwards, regression-priced autocallable          |
+| Products       | European options, forwards, autocallable note                       |
+| Model          | GBM with dividends, Hull-White rates, exact simulation and pricing  |
 | Exposure       | Netting, CSA threshold and margin period of risk, EE, ENE, PFE      |
-| Adjustments    | CVA, DVA, FCA, FBA, FVA, MVA                                        |
-| Sensitivities  | CVA delta and vega for European options from one backward pass      |
-| Initial margin | Forward SIMM-style delta proxy without nested simulation            |
-| Wrong-way risk | CIR hazard rate correlated with the equity driver                   |
+| Adjustments    | Bilateral CVA and DVA, FCA, FBA, FVA, MVA                           |
+| Sensitivities  | CVA delta and vega for the whole netting set, one sweep per path    |
+| Initial margin | Regression margin, and forward SIMM-style delta and vega margin     |
+| Wrong-way risk | CIR hazard rate correlated with an equity driver                    |
 | Interfaces     | C++ headers, demo application, Python bindings, Streamlit dashboard |
 | Dependencies   | None for the C++ core                                               |
 
@@ -33,7 +34,7 @@ SIMM-proxy margin without bumping each risk factor.
 - [Why AAD](#why-aad)
 - [Validation](#validation)
 - [Project Structure](#project-structure)
-- [Known Limitations](#known-limitations)
+- [Modelling Assumptions](#modelling-assumptions)
 - [License](#license)
 
 ---
@@ -43,45 +44,39 @@ SIMM-proxy margin without bumping each risk factor.
 ```mermaid
 flowchart LR
     market(["Market inputs<br/>spots, vols, correlation,<br/>rates, hazards"])
+    trades(["Netting set<br/>options, forwards,<br/>autocallable"])
     gen["Scenario generator<br/>GBM, Hull-White"]
-    products["Products<br/>options, forwards,<br/>autocallable"]
     exposure["Exposure engine<br/>netting, CSA"]
+    sens["AAD sensitivities<br/>CVA delta, vega"]
+    mva["MVA by AAD<br/>SIMM proxy"]
     xva["XVA calculator<br/>CVA, DVA, FVA, MVA"]
     wwr["Wrong-way risk<br/>CIR hazard"]
-    mva["MVA by AAD<br/>SIMM proxy"]
-    sens["AAD sensitivities<br/>own paths, flat rate"]
     tape[["AAD tape"]]
 
-    market --> gen --> exposure --> xva
-    products --> exposure
-    exposure --> wwr
-    gen --> wwr
-    gen --> mva
-    market --> sens
-    tape -.-> mva
-    tape -.-> sens
+    market --> gen
+    gen --> exposure & sens & mva
+    trades --> exposure & sens & mva
+    exposure --> xva & wwr
+    tape -.-> sens & mva
 
     classDef core fill:#1f6feb,stroke:#58a6ff,color:#fff
-    class market,tape core
+    class market,trades,tape core
 ```
 
-The library has three calculation paths:
+All three engines read the same kind of scenarios and the same trade list.
 
-| Path             | Flow                                                              |
-| ---------------- | ----------------------------------------------------------------- |
-| Exposure and XVA | Scenarios and trades feed the exposure engine, then XVA and WWR   |
-| MVA by AAD       | Reuses the scenarios, with one backward pass per path and node    |
-| CVA sensitivity  | Self-contained: own paths, flat rate, uncollateralised, fixed LGD |
-
-The two AAD engines take their own European option specifications. They do not
-read the netting set held by the exposure engine.
+| Path             | Autocallable valuation                      |
+| ---------------- | ------------------------------------------- |
+| Exposure and XVA | Regression on the simulated paths           |
+| Sensitivities    | Quadrature surface, smoothed barriers       |
+| MVA by AAD       | Quadrature surface, barriers as on the path |
 
 ---
 
 ## Quick Start
 
 Requires CMake 3.16+ (3.20+ for `ctest --test-dir`) and a C++20 compiler
-(GCC 13 tested).
+(GCC 13 and Clang 18 tested).
 
 ```bash
 git clone https://github.com/QuantSingularity/AADXVA.git
@@ -104,8 +99,8 @@ ctest --test-dir build --output-on-failure
 
 ## Python and Dashboard
 
-Activate a virtual environment first, because the helper scripts install
-missing packages with `pip`.
+Activate a virtual environment first, because the helper scripts install missing
+packages with `pip`.
 
 ```bash
 pip install -r python/requirements.txt
@@ -113,6 +108,7 @@ bash scripts/build.sh --python     # build the extension into python/
 bash scripts/run_python_demo.sh    # fixed market data, no network needed
 bash scripts/run_dashboard.sh      # Streamlit dashboard
 bash scripts/run_live_demo.sh --tickers AAPL MSFT NVDA --lookback 1y
+python3 python/validation/cross_validate.py   # compare with QuantLib
 ```
 
 The dashboard has tabs for market data, exposure, XVA, sensitivities and MVA.
@@ -133,20 +129,19 @@ takes a rate proxy from T-bill data, and regularises the correlation matrix.
 CVA and DVA use collateralised exposure, which is what is at risk on default.
 FCA and FBA use uncollateralised exposure.
 
-| Quantity | Formula                                              |
-| -------- | ---------------------------------------------------- |
-| CVA      | `LGD_cpty * integral of EPE_coll(t) dPD_cpty(t)`     |
-| DVA      | `LGD_own * integral of ENE_coll(t) dPD_own(t)`       |
-| FCA      | `s_fund * integral of EPE_uncoll(t) S_cpty S_own dt` |
-| FBA      | `s_fund * integral of ENE_uncoll(t) S_cpty S_own dt` |
-| FVA      | `FCA - FBA`                                          |
-| MVA      | `s_mva * integral of IM(t) S_cpty S_own dt`          |
-| Total    | `CVA - DVA + FVA + MVA`                              |
+| Quantity | Formula                                           |
+| -------- | ------------------------------------------------- |
+| CVA      | `LGD_cpty * integral of EPE_coll S_own dPD_cpty`  |
+| DVA      | `LGD_own * integral of ENE_coll S_cpty dPD_own`   |
+| FCA      | `s_fund * integral of EPE_uncoll S_cpty S_own dt` |
+| FBA      | `s_fund * integral of ENE_uncoll S_cpty S_own dt` |
+| FVA      | `FCA - FBA`                                       |
+| MVA      | `s_mva * integral of IM S_cpty S_own dt`          |
+| Total    | `CVA - DVA + FVA + MVA`                           |
 
 Exposures are discounted expected values, `ENE` is taken as a positive amount,
-`PD` is default probability and `S` is survival probability. The XVA calculator
-in the demo uses a variance-based IM proxy; the AAD engine computes a separate
-SIMM-style MVA. See [Methodology](docs/METHODOLOGY.md) for derivations.
+`PD` is default probability and `S` is survival probability. See
+[Methodology](docs/METHODOLOGY.md) for the model.
 
 ---
 
@@ -161,34 +156,31 @@ SIMM-style MVA. See [Methodology](docs/METHODOLOGY.md) for derivations.
 
 ## Why AAD
 
-Bump-and-revalue needs a repricing for every bumped input. An adjoint sweep
-returns all first-order sensitivities for a small multiple of one valuation.
+Bump-and-revalue reprices every path twice per input. The adjoint method records
+one tape per path and gets every first-order sensitivity from one sweep, so
+memory does not grow with the path count.
 
-| Approach            | Cost for N inputs              |
-| ------------------- | ------------------------------ |
-| Bump-and-revalue    | `2N + 1` valuations            |
-| Adjoint (AAD) sweep | One forward, one backward pass |
-
-At this size the gain is modest: about 1.1x with 3 underlyings and 1.6x with 5
-in a single-threaded run. Timings depend on the machine. The tape holds every
-operation in memory, so its size grows with paths, steps and trades.
+In the demo, with five underlyings, delta and vega took about 0.35 s by AAD and
+2.8 s by bumping, single threaded. The ratio depends on the machine and widens
+with more inputs.
 
 ---
 
 ## Validation
 
-| Test binary          | Checks                                          |
-| -------------------- | ----------------------------------------------- |
-| `test_aad`           | Tape against closed forms                       |
-| `test_sensitivities` | Adjoint CVA delta and vega against bumping      |
-| `test_mva`           | AAD deltas against nested bumping               |
-| `test_integration`   | Netting, CSA, XVA and wrong-way risk end to end |
-| `test_regressions`   | Previously fixed defects and input validation   |
-| `test_accuracy`      | Martingale, convergence, autocallable reference |
+| Check                | Coverage                                          |
+| -------------------- | ------------------------------------------------- |
+| `test_aad`           | Tape against closed forms                         |
+| `test_sensitivities` | Adjoint against bumping, with and without CSA     |
+| `test_mva`           | Net delta and vega against bumping                |
+| `test_integration`   | Netting, CSA, XVA and wrong-way risk end to end   |
+| `test_regressions`   | Previously fixed defects and input validation     |
+| `test_accuracy`      | Closed forms, convergence, quadrature             |
+| `cross_validate.py`  | Bond, option and exposure values against QuantLib |
 
-Figures and tolerances are in [Validation](docs/VALIDATION.md). CI builds with
-GCC and Clang, runs the tests under sanitizers and smoke-tests the Python
-layer. See [CI](.github/readme/README.md).
+Results are in [Validation](docs/VALIDATION.md). CI builds with GCC and Clang,
+runs the tests under sanitizers and checks the Python layer. See
+[CI](.github/readme/README.md).
 
 ---
 
@@ -199,14 +191,27 @@ layer. See [CI](.github/readme/README.md).
 | `include/aadxva/aad/`      | Tape and differentiable `Number` type        |
 | `include/aadxva/market/`   | Discount and survival curves                 |
 | `include/aadxva/math/`     | Cholesky factorisation and linear solver     |
-| `include/aadxva/products/` | Options, forwards, autocallable              |
-| `include/aadxva/sim/`      | Time grid and scenario generator             |
+| `include/aadxva/products/` | Trade description and pricers                |
+| `include/aadxva/sim/`      | Time grid, Hull-White, scenario generator    |
 | `include/aadxva/xva/`      | Exposure, XVA, sensitivity, MVA, WWR engines |
 | `apps/`                    | Demo application                             |
 | `tests/`                   | Six test binaries                            |
-| `python/`                  | Bindings, demos and dashboard                |
+| `python/`                  | Bindings, demos, validation and dashboard    |
 | `scripts/`                 | Build, test and run helpers                  |
 | `docs/`                    | Methodology and validation notes             |
+
+---
+
+## Modelling Assumptions
+
+| Area            | Assumption                                                                           |
+| --------------- | ------------------------------------------------------------------------------------ |
+| Market          | Constant volatilities with no smile, and Hull-White fitted to a flat curve           |
+| Autocallable    | The adjoint engines value it at a flat rate, ignoring rate volatility                |
+| Sensitivities   | Autocall barriers are smoothed, adding a small bias. No rate or credit sensitivities |
+| Margin          | SIMM-style weights are user inputs. This is not a calibrated or licensed ISDA SIMM   |
+| Default         | Bilateral CVA and DVA assume independent default times                               |
+| Exposure values | Autocallable values between observations are regression estimates                    |
 
 ---
 

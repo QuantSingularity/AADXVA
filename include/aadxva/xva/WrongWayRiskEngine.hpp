@@ -3,7 +3,10 @@
 #include "aadxva/sim/ScenarioGenerator.hpp"
 #include "aadxva/sim/TimeGrid.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <random>
+#include <stdexcept>
 #include <vector>
 
 namespace aadxva::xva {
@@ -19,6 +22,20 @@ struct CirHazardParams {
 class WrongWayRiskEngine {
 public:
     explicit WrongWayRiskEngine(CirHazardParams params) : p_(params) {}
+
+    // Standardised Brownian increments of one underlying, taken from the scenarios.
+    static std::vector<std::vector<double>> equityShocks(const sim::Scenarios& s,
+                                                         const sim::TimeGrid& grid,
+                                                         size_t underlying) {
+        if (underlying >= s.underlyings || s.nodes != grid.size())
+            throw std::invalid_argument("WrongWayRiskEngine: invalid underlying or grid");
+        std::vector<std::vector<double>> shock(s.paths, std::vector<double>(grid.size() - 1, 0.0));
+        for (size_t p = 0; p < s.paths; ++p)
+            for (size_t i = 0; i + 1 < grid.size(); ++i)
+                shock[p][i] = (s.brownian(p, i + 1, underlying) - s.brownian(p, i, underlying)) /
+                              std::sqrt(grid.dt(i));
+        return shock;
+    }
 
     std::vector<std::vector<double>> simulateHazardPaths(const sim::TimeGrid& grid,
                                                 const std::vector<std::vector<double>>& equityShock,
@@ -64,14 +81,16 @@ public:
     double cvaWithWrongWayRisk(const sim::TimeGrid& grid,
                                const std::vector<std::vector<double>>& discountedExposure,
                                const std::vector<std::vector<double>>& survival,
-                               double lgd) const {
+                               double lgd, double ownHazard = 0.0) const {
         size_t P = discountedExposure.size(), N = grid.size();
         double total = 0.0;
         for (size_t path = 0; path < P; ++path) {
             for (size_t i = 0; i + 1 < N; ++i) {
                 double dPd = survival[path][i] - survival[path][i + 1];
                 double expAvg = 0.5 * (discountedExposure[path][i] + discountedExposure[path][i + 1]);
-                total += lgd * expAvg * dPd;
+                double ownAlive = 0.5 * (std::exp(-ownHazard * grid[i]) +
+                                         std::exp(-ownHazard * grid[i + 1]));
+                total += lgd * expAvg * dPd * ownAlive;
             }
         }
         return total / static_cast<double>(P);
