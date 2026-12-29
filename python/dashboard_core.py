@@ -76,30 +76,25 @@ def run_engine(
     dependency on Streamlit being installed or running.
     """
     corr = as_matrix(corr)
-    eq_params = []
-    for t in tickers:
-        p = ax.EquityParams()
-        p.spot, p.vol = spots[t], vols[t]
-        eq_params.append(p)
-    vol_list = [vols[t] for t in tickers]
-    spot_list = [spots[t] for t in tickers]
-
+    equities = [ax.EquityParams(spots[t], vols[t]) for t in tickers]
     curve = ax.DiscountCurve(rate)
     cpty_curve = ax.SurvivalCurve(counterparty_hazard)
     own_curve = ax.SurvivalCurve(own_hazard)
 
-    gen = ax.ScenarioGenerator(eq_params, corr, curve)
+    gen = ax.ScenarioGenerator(equities, corr, curve)
     grid = ax.TimeGrid(horizon, steps)
     scenarios = gen.simulate(grid, paths, seed)
 
     strikes = {t: spots[t] * 1.05 for t in tickers}
     trade_maturity = max(horizon - 0.5, 0.5)
+    trades = [
+        ax.Trade.option(i, ax.OptionType.Call, strikes[t], trade_maturity)
+        for i, t in enumerate(tickers)
+    ]
 
-    engine = ax.ExposureEngine(scenarios, grid, vol_list, curve.rate)
-    for i, t in enumerate(tickers):
-        engine.add_european_option(
-            ax.EuropeanOption(i, ax.OptionType.Call, strikes[t], trade_maturity, 1.0)
-        )
+    engine = ax.ExposureEngine(scenarios, grid)
+    for trade in trades:
+        engine.add_trade(trade)
 
     csa = ax.CsaParams()
     csa.collateralised = True
@@ -113,49 +108,25 @@ def run_engine(
     )
     xva = calc.compute(profiles_uncoll, profiles_csa, profiles_csa.im_proxy)
 
-    def build_sens_engine():
-        e = ax.AadXvaSensitivityEngine(
-            spot_list, vol_list, corr, rate, counterparty_hazard
-        )
-        for i, t in enumerate(tickers):
-            spec = ax.AadTradeSpec()
-            spec.underlying, spec.type, spec.strike, spec.maturity, spec.notional = (
-                i,
-                ax.OptionType.Call,
-                strikes[t],
-                trade_maturity,
-                1.0,
-            )
-            e.add_trade(spec)
-        return e
-
-    aad_result = build_sens_engine().run(horizon, sens_steps, sens_paths, seed + 1)
-    bump_result = build_sens_engine().run_bump_and_revalue(
-        horizon, sens_steps, sens_paths, seed + 1
+    sens_grid = ax.TimeGrid(horizon, sens_steps)
+    settings = ax.SensitivitySettings()
+    settings.counterparty_hazard = counterparty_hazard
+    settings.own_hazard = own_hazard
+    settings.csa = csa
+    sens = ax.AadXvaSensitivityEngine(
+        gen.simulate(sens_grid, sens_paths, seed + 1), sens_grid, settings
     )
+    for trade in trades:
+        sens.add_trade(trade)
+    aad_result = sens.run()
+    bump_result = sens.run_bump_and_revalue()
 
-    mva_engine = ax.MvaByAadEngine()
-    for i, t in enumerate(tickers):
-        spec = ax.MvaTradeSpec()
-        spec.underlying, spec.type, spec.strike, spec.maturity, spec.notional = (
-            i,
-            ax.OptionType.Call,
-            strikes[t],
-            trade_maturity,
-            1.0,
-        )
-        mva_engine.add_trade(spec)
-    risk_weights = [0.8 * vols[t] for t in tickers]
-    simm = ax.SimmDeltaProxy(risk_weights, corr)
+    mva_engine = ax.MvaByAadEngine(scenarios, grid)
+    for trade in trades:
+        mva_engine.add_trade(trade)
+    simm = ax.SimmProxy([0.8 * vols[t] for t in tickers], corr, [0.05 for _ in tickers])
     mva_result = mva_engine.run(
-        scenarios,
-        grid,
-        vol_list,
-        rate,
-        simm,
-        cpty_curve,
-        own_curve,
-        ax.FundingParams().mva_funding_spread,
+        simm, cpty_curve, own_curve, ax.FundingParams().mva_funding_spread
     )
 
     return {
@@ -165,7 +136,7 @@ def run_engine(
         "corr": corr,
         "rate": rate,
         "strikes": strikes,
-        "grid_times": list(grid.times()),
+        "grid_times": [grid[i] for i in range(len(grid))],
         "profiles_csa": profiles_csa,
         "profiles_uncoll": profiles_uncoll,
         "xva": xva,

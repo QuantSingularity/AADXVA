@@ -18,6 +18,14 @@ public:
         return x;
     }
 
+    // A value computed outside the tape, with its partial derivatives to a and b.
+    static Number external(double v, const Number& a, double da, const Number& b, double db) {
+        Number y(v);
+        if (a.isConstant() && b.isConstant()) return y;
+        y.node_ = tape().newBinary(da, a.node_, db, b.node_);
+        return y;
+    }
+
     double value() const { return value_; }
     long node() const { return node_; }
     bool isConstant() const { return node_ < 0; }

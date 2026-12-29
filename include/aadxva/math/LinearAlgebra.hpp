@@ -23,10 +23,12 @@ inline Matrix cholesky(const Matrix& a) {
             double sum = a[i][j];
             for (size_t k = 0; k < j; ++k) sum -= l[i][k] * l[j][k];
             if (i == j) {
-                if (sum <= 0.0) throw std::runtime_error("cholesky: matrix not positive definite");
-                l[i][j] = std::sqrt(sum);
+                // Zero pivots are allowed (perfect correlation or zero variance).
+                if (sum < -1e-10 * std::fabs(a[i][i]))
+                    throw std::runtime_error("cholesky: matrix not positive semi-definite");
+                l[i][j] = sum > 1e-12 * std::fabs(a[i][i]) ? std::sqrt(sum) : 0.0;
             } else {
-                l[i][j] = sum / l[j][j];
+                l[i][j] = l[j][j] > 0.0 ? sum / l[j][j] : 0.0;
             }
         }
     }

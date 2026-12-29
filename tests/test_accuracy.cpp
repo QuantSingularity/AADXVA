@@ -1,8 +1,9 @@
-// Monte Carlo accuracy: martingale property, convergence rate, and an
-// independent quadrature price for the autocallable.
+// Accuracy against results obtained independently of the Monte Carlo engine.
 #include "aadxva/products/Autocallable.hpp"
-#include "aadxva/products/Instruments.hpp"
+#include "aadxva/products/Products.hpp"
 #include "aadxva/sim/ScenarioGenerator.hpp"
+#include "aadxva/xva/WrongWayRiskEngine.hpp"
+#include "aadxva/xva/XvaCalculator.hpp"
 #include "check.hpp"
 
 #include <algorithm>
@@ -18,7 +19,7 @@ static double cdf(double x) { return aad::normalCdf(x); }
 // Backward induction by numerical integration over log(S / S0) under GBM with a
 // flat rate. Shares no code with the Monte Carlo pricer.
 static double quadratureAutocallable(const AutocallableSpec& spec, const sim::TimeGrid& grid,
-                                     double rate, double vol) {
+                                     double rate, double vol) {  // shares no library code
     const double h = 0.002;
     const int half = 1500;  // covers log(S / S0) in [-3, 3]
     const size_t dates = spec.observationNodes.size();
@@ -78,15 +79,28 @@ int main() {
     const market::DiscountCurve curve(0.03);
     const math::Matrix one = {{1.0}};
 
-    // Discounted spot is a martingale with a stochastic short rate.
+    // Stochastic rates: discounting, forwards and option prices are all exact.
     {
-        sim::TimeGrid grid(3.0, 36);
-        auto s = sim::ScenarioGenerator({{100.0, 0.24}}, one, curve).simulate(grid, 100000, 3);
-        double mean = 0.0;
-        for (size_t p = 0; p < s.paths; ++p) mean += s.discount(p, 36) * s.spot(p, 36, 0);
-        mean /= static_cast<double>(s.paths);
-        printf("  E[D(3y) S(3y)] = %.4f, spot = 100\n", mean);
-        expect(fabs(mean - 100.0) < 0.5, "discounted spot is a martingale");
+        sim::TimeGrid grid(3.0, 12);
+        const sim::HullWhiteParams volatileRates{0.1, 0.015};
+        const math::Matrix withRate = {{1.0, 0.5}, {0.5, 1.0}};  // equity-rate 0.5
+        auto s = sim::ScenarioGenerator({{100.0, 0.24, 0.02}}, withRate, curve, volatileRates)
+                     .simulate(grid, 400000, 3);
+        double bond = 0.0, spot = 0.0, call = 0.0;
+        for (size_t p = 0; p < s.paths; ++p) {
+            double d = s.discount(p, 12) / static_cast<double>(s.paths);
+            bond += d;
+            spot += d * s.spot(p, 12, 0);
+            call += d * max(s.spot(p, 12, 0) - 110.0, 0.0);
+        }
+        double analytic = analyticValue<double>(Trade::option(0, OptionType::Call, 110.0, 3.0),
+                                                100.0, 0.24, 0.0, 0.0, 0.02, 0.5, s.model);
+        printf("  bond %.6f (%.6f), discounted spot %.4f (%.4f), call %.4f (%.4f)\n", bond,
+               exp(-0.09), spot, 100.0 * exp(-0.06), call, analytic);
+        expect(fabs(bond - exp(-0.09)) < 1e-4, "Monte Carlo bond price matches the curve");
+        expect(fabs(spot - 100.0 * exp(-0.06)) < 0.15,
+               "discounted spot with dividend is a martingale");
+        expect(fabs(call - analytic) < 0.15, "Hull-White option price matches Monte Carlo");
     }
 
     sim::HullWhiteParams flat;
@@ -95,8 +109,10 @@ int main() {
     // The error of a call price falls like 1 / sqrt(paths).
     {
         sim::TimeGrid grid(1.0, 1);
-        const double exact = blackScholesD(OptionType::Call, 100.0, 100.0, 0.03, 0.2, 1.0);
         const sim::ScenarioGenerator gen({{100.0, 0.2}}, one, curve, flat);
+        const double exact = analyticValue<double>(Trade::option(0, OptionType::Call, 100.0, 1.0),
+                                                   100.0, 0.2, 0.0, 0.0, 0.0, 0.0,
+                                                   {0.03, 0.1, 0.0});
         auto rmse = [&](size_t paths) {
             double sq = 0.0;
             for (unsigned long seed = 1; seed <= 40; ++seed) {
@@ -116,7 +132,7 @@ int main() {
                "error converges at the Monte Carlo rate");
     }
 
-    // Autocallable: Monte Carlo against quadrature.
+    // Autocallable: regression and surface against quadrature, then each other.
     {
         sim::TimeGrid grid(3.0, 36);
         AutocallableSpec spec;
@@ -125,13 +141,63 @@ int main() {
         spec.coupon = 0.08;
         for (size_t i = 4; i < grid.size(); i += 4) spec.observationNodes.push_back(i);
 
-        const size_t paths = 200000;
         auto s = sim::ScenarioGenerator({{100.0, 0.24}}, one, curve, flat)
-                     .simulate(grid, paths, 2026);
-        auto v = AutocallablePricer(spec, curve).conditionalValues(s, grid);
+                     .simulate(grid, 200000, 2026);
+        auto v = regressionValues(spec, s, grid);
+        AutocallableSurface surface(spec, grid, 0.03, 0.0, 0.24);
         double reference = quadratureAutocallable(spec, grid, 0.03, 0.24);
-        printf("  autocallable: Monte Carlo %.5f, quadrature %.5f\n", v[0][0], reference);
-        expect(fabs(v[0][0] - reference) < 0.002, "autocallable price matches quadrature");
+        printf("  autocallable: regression %.5f, surface %.5f, quadrature %.5f\n", v[0],
+               surface.value(0, 100.0), reference);
+        expect(fabs(v[0] - reference) < 0.002, "regression price matches quadrature");
+        expect(fabs(surface.value(0, 100.0) - reference) < 0.001, "surface matches quadrature");
+
+        for (size_t node : {6u, 14u, 22u, 30u}) {
+            double gap = 0.0, count = 0.0;
+            for (size_t p = 0; p < s.paths; ++p) {
+                if (redemption(spec, s, p).node <= node) continue;
+                gap += fabs(v[s.at(p, node)] - surface.value(node, s.spot(p, node, 0)));
+                ++count;
+            }
+            printf("  node %zu: mean conditional value gap %.5f\n", node, gap / count);
+            expect(gap / count < 0.01, "conditional values match at later nodes");
+        }
+    }
+
+    // Wrong-way risk with no correlation against the CIR closed form.
+    {
+        sim::TimeGrid grid(3.0, 300);
+        const xva::CirHazardParams c{0.6, 0.03, 0.10, 0.02, 0.0};
+        xva::WrongWayRiskEngine engine(c);
+        vector<vector<double>> shock(20000, vector<double>(grid.size() - 1, 0.0));
+        auto survival = xva::WrongWayRiskEngine::survivalFromHazard(
+            grid, engine.simulateHazardPaths(grid, shock, 9));
+        double mean = 0.0;
+        for (const auto& path : survival) mean += path.back() / static_cast<double>(shock.size());
+        double g = sqrt(c.kappa * c.kappa + 2 * c.sigma * c.sigma), T = 3.0;
+        double den = (g + c.kappa) * (exp(g * T) - 1) + 2 * g;
+        double a = pow(2 * g * exp((c.kappa + g) * T / 2) / den,
+                       2 * c.kappa * c.theta / (c.sigma * c.sigma));
+        double exact = a * exp(-2 * (exp(g * T) - 1) / den * c.h0);
+        printf("  CIR survival %.5f, closed form %.5f\n", mean, exact);
+        expect(fabs(mean - exact) < 0.001, "simulated survival matches CIR closed form");
+    }
+
+    // Bilateral CVA and DVA for constant exposure have closed forms.
+    {
+        sim::TimeGrid grid(5.0, 500);
+        xva::ExposureProfiles profile;
+        for (auto* v : {&profile.discountedEpe, &profile.discountedEne, &profile.discountedEpeCsa,
+                        &profile.discountedEneCsa})
+            v->assign(grid.size(), 0.0);
+        profile.discountedEpeCsa.assign(grid.size(), 10.0);
+        profile.discountedEneCsa.assign(grid.size(), -4.0);
+        xva::XvaCalculator calc(grid, market::SurvivalCurve(0.04), market::SurvivalCurve(0.02), {},
+                                {});
+        auto r = calc.compute(profile, profile, vector<double>(grid.size(), 0.0));
+        double first = 1.0 - exp(-0.06 * 5.0);
+        expect(fabs(r.cva - 0.6 * 10.0 * 0.04 / 0.06 * first) < 1e-4 &&
+                   fabs(r.dva - 0.6 * 4.0 * 0.02 / 0.06 * first) < 1e-4,
+               "bilateral CVA and DVA match closed forms");
     }
 
     printf(failures == 0 ? "ALL ACCURACY TESTS PASSED\n" : "ACCURACY TESTS FAILED: %d\n",

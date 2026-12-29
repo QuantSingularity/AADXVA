@@ -2,23 +2,16 @@
 
 #include "aadxva/aad/Number.hpp"
 #include "aadxva/market/Curves.hpp"
-#include "aadxva/math/LinearAlgebra.hpp"
-#include "aadxva/products/Instruments.hpp"
+#include "aadxva/xva/ExposureEngine.hpp"
+#include "aadxva/xva/PathValuer.hpp"
 
+#include <algorithm>
 #include <chrono>
-#include <random>
+#include <cmath>
 #include <stdexcept>
 #include <vector>
 
 namespace aadxva::xva {
-
-struct AadTradeSpec {
-    size_t underlying;
-    products::OptionType type;
-    double strike;
-    double maturity;
-    double notional = 1.0;
-};
 
 struct SensitivityResult {
     std::vector<double> deltaBySpot;
@@ -26,201 +19,190 @@ struct SensitivityResult {
     double cva = 0.0;
     double adjointSeconds = 0.0;
     double bumpSeconds = 0.0;
-    size_t tapeNodes = 0;
 };
 
+struct SensitivitySettings {
+    double counterpartyHazard = 0.02;
+    double ownHazard = 0.0;  // zero gives unilateral CVA
+    double lgd = 0.6;
+    CsaParams csa;
+    // Width of the call spread that smooths the autocallable barriers.
+    double barrierSmoothing = 0.02;
+};
+
+// CVA delta and vega to every underlying. One tape is recorded and swept per
+// path, so memory does not grow with the number of paths.
 class AadXvaSensitivityEngine {
 public:
-    AadXvaSensitivityEngine(std::vector<double> spots, std::vector<double> vols,
-                            math::Matrix correlation, double flatRate, double hazard,
-                            double lgd = 0.6)
-        : spots_(std::move(spots)), vols_(std::move(vols)), rate_(flatRate), hazard_(hazard), lgd_(lgd) {
-        if (vols_.size() != spots_.size() || correlation.size() != spots_.size())
-            throw std::invalid_argument("AadXvaSensitivityEngine: inconsistent input sizes");
-        chol_ = math::cholesky(correlation);
+    AadXvaSensitivityEngine(const sim::Scenarios& scenarios, const sim::TimeGrid& grid,
+                            SensitivitySettings settings = {})
+        : valuer_(scenarios, grid), cfg_(settings) {
+        if (!(cfg_.barrierSmoothing > 0.0) || cfg_.csa.marginPeriodOfRiskNodes < 0)
+            throw std::invalid_argument("AadXvaSensitivityEngine: invalid settings");
     }
 
-    void addTrade(const AadTradeSpec& trade) {
-        if (trade.underlying >= spots_.size())
-            throw std::invalid_argument("AadXvaSensitivityEngine: unknown underlying");
-        trades_.push_back(trade);
+    void addTrade(const products::Trade& trade) { valuer_.addTrade(trade); }
+
+    SensitivityResult run() const {
+        using aad::Number;
+        const auto& s = valuer_.scenarios();
+        const size_t U = s.underlyings;
+        SensitivityResult out;
+        out.deltaBySpot.assign(U, 0.0);
+        out.vegaByVol.assign(U, 0.0);
+        auto start = std::chrono::high_resolution_clock::now();
+
+        std::vector<Number> spot0(U), vol(U);
+        for (size_t p = 0; p < s.paths; ++p) {
+            aad::tape().clear();
+            for (size_t u = 0; u < U; ++u) {
+                spot0[u] = Number::variable(s.equities[u].spot);
+                vol[u] = Number::variable(s.equities[u].vol);
+            }
+            Number cva = pathCva<Number>(p, spot0, vol);
+            out.cva += cva.value() / s.paths;
+            auto adjoint = aad::tape().computeAdjoints(cva.node());
+            for (size_t u = 0; u < U; ++u) {
+                out.deltaBySpot[u] += adjoint[spot0[u].node()] / s.paths;
+                out.vegaByVol[u] += adjoint[vol[u].node()] / s.paths;
+            }
+        }
+        aad::tape().clear();
+        out.adjointSeconds = elapsed(start);
+        return out;
     }
 
-    SensitivityResult run(double horizon, int steps, size_t paths, unsigned long seed) {
-        using namespace aad;
-        SensitivityResult result;
-        size_t nEq = spots_.size();
+    SensitivityResult runBumpAndRevalue(double relativeBump = 1e-4) const {
+        const auto& s = valuer_.scenarios();
+        const size_t U = s.underlyings;
+        SensitivityResult out;
+        out.deltaBySpot.assign(U, 0.0);
+        out.vegaByVol.assign(U, 0.0);
+        auto start = std::chrono::high_resolution_clock::now();
 
-        std::vector<std::vector<std::vector<double>>> z = generateIncrements(steps, paths, seed);
-
-        auto t0 = std::chrono::steady_clock::now();
-        tape().clear();
-        tape().reserve(paths * static_cast<size_t>(steps + 1) * (trades_.size() * 8 + nEq * 4) + 1024);
-
-        std::vector<Number> spot0(nEq), vol(nEq);
-        for (size_t u = 0; u < nEq; ++u) {
-            spot0[u] = Number::variable(spots_[u]);
-            vol[u] = Number::variable(vols_[u]);
+        std::vector<double> spot0(U), vol(U);
+        for (size_t u = 0; u < U; ++u) {
+            spot0[u] = s.equities[u].spot;
+            vol[u] = s.equities[u].vol;
         }
-
-        double dt = horizon / steps;
-        double sqrtdt = std::sqrt(dt);
-        std::vector<double> gridTimes(steps + 1);
-        for (int i = 0; i <= steps; ++i) gridTimes[i] = i * dt;
-
-        std::vector<Number> discountedEpeSum(steps + 1, Number(0.0));
-
-        for (size_t p = 0; p < paths; ++p) {
-            std::vector<Number> logS(nEq);
-            for (size_t u = 0; u < nEq; ++u) logS[u] = log(spot0[u]);
-
-            for (int node = 0; node <= steps; ++node) {
-                if (node > 0) {
-                    for (size_t u = 0; u < nEq; ++u) {
-                        double dW = z[static_cast<size_t>(node - 1)][p][u] * sqrtdt;
-                        Number drift = (Number(rate_) - vol[u] * vol[u] * Number(0.5)) * Number(dt);
-                        logS[u] = logS[u] + drift + vol[u] * Number(dW);
-                    }
-                }
-                Number portfolioValue(0.0);
-                double tNode = gridTimes[static_cast<size_t>(node)];
-                for (const auto& trade : trades_) {
-                    Number spot = exp(logS[trade.underlying]);
-                    double tau = trade.maturity - tNode;
-                    if (tau < -products::kTimeEpsilon) continue;
-                    Number price = products::blackScholes<Number>(
-                        trade.type, spot, trade.strike, rate_, vol[trade.underlying], tau);
-                    portfolioValue = portfolioValue + Number(trade.notional) * price;
-                }
-                Number exposure = std::max(portfolioValue, Number(0.0));
-                double df = std::exp(-rate_ * tNode);
-                discountedEpeSum[static_cast<size_t>(node)] =
-                    discountedEpeSum[static_cast<size_t>(node)] + exposure * Number(df);
-            }
-        }
-
-        Number invPaths(1.0 / static_cast<double>(paths));
-        Number cva(0.0);
-        for (int i = 0; i + 1 < steps + 1; ++i) {
-            double t0d = gridTimes[static_cast<size_t>(i)];
-            double t1d = gridTimes[static_cast<size_t>(i + 1)];
-            double survivalDensity = std::exp(-hazard_ * t0d) - std::exp(-hazard_ * t1d);
-            Number epeAvg = (discountedEpeSum[static_cast<size_t>(i)] * invPaths
-                             + discountedEpeSum[static_cast<size_t>(i + 1)] * invPaths) * Number(0.5);
-            cva = cva + Number(lgd_ * survivalDensity) * epeAvg;
-        }
-
-        result.tapeNodes = tape().size();
-        auto adjoints = tape().computeAdjoints(cva.node());
-        result.cva = cva.value();
-        result.deltaBySpot.resize(nEq);
-        result.vegaByVol.resize(nEq);
-        for (size_t u = 0; u < nEq; ++u) {
-            result.deltaBySpot[u] = adjoints[static_cast<size_t>(spot0[u].node())];
-            result.vegaByVol[u] = adjoints[static_cast<size_t>(vol[u].node())];
-        }
-        auto t1 = std::chrono::steady_clock::now();
-        result.adjointSeconds = std::chrono::duration<double>(t1 - t0).count();
-        return result;
-    }
-
-    SensitivityResult runBumpAndRevalue(double horizon, int steps, size_t paths,
-                                        unsigned long seed, double bump = 1e-4) {
-        SensitivityResult result;
-        size_t nEq = spots_.size();
-        std::vector<std::vector<std::vector<double>>> z = generateIncrements(steps, paths, seed);
-
-        auto price = [&](const std::vector<double>& s0, const std::vector<double>& v) {
-            double dt = horizon / steps;
-            double sqrtdt = std::sqrt(dt);
-            std::vector<double> gridTimes(steps + 1);
-            for (int i = 0; i <= steps; ++i) gridTimes[i] = i * dt;
-            std::vector<double> epeSum(steps + 1, 0.0);
-            for (size_t p = 0; p < paths; ++p) {
-                std::vector<double> logS(nEq);
-                for (size_t u = 0; u < nEq; ++u) logS[u] = std::log(s0[u]);
-                for (int node = 0; node <= steps; ++node) {
-                    if (node > 0) {
-                        for (size_t u = 0; u < nEq; ++u) {
-                            double dW = z[static_cast<size_t>(node - 1)][p][u] * sqrtdt;
-                            double drift = (rate_ - 0.5 * v[u] * v[u]) * dt;
-                            logS[u] += drift + v[u] * dW;
-                        }
-                    }
-                    double portfolioValue = 0.0;
-                    double tNode = gridTimes[static_cast<size_t>(node)];
-                    for (const auto& trade : trades_) {
-                        double spot = std::exp(logS[trade.underlying]);
-                        double tau = trade.maturity - tNode;
-                        if (tau < -products::kTimeEpsilon) continue;
-                        portfolioValue += trade.notional *
-                            products::blackScholesD(trade.type, spot, trade.strike, rate_, v[trade.underlying], tau);
-                    }
-                    double exposure = std::max(portfolioValue, 0.0);
-                    double df = std::exp(-rate_ * tNode);
-                    epeSum[static_cast<size_t>(node)] += exposure * df;
-                }
-            }
-            double cva = 0.0;
-            for (int i = 0; i + 1 < steps + 1; ++i) {
-                double t0d = gridTimes[static_cast<size_t>(i)];
-                double t1d = gridTimes[static_cast<size_t>(i + 1)];
-                double survivalDensity = std::exp(-hazard_ * t0d) - std::exp(-hazard_ * t1d);
-                double epeAvg = 0.5 * (epeSum[static_cast<size_t>(i)] / paths + epeSum[static_cast<size_t>(i + 1)] / paths);
-                cva += lgd_ * survivalDensity * epeAvg;
-            }
-            return cva;
+        auto cvaOf = [&](const std::vector<double>& spots, const std::vector<double>& vols) {
+            double total = 0.0;
+            for (size_t p = 0; p < s.paths; ++p) total += pathCva<double>(p, spots, vols);
+            return total / s.paths;
         };
-
-        auto t0 = std::chrono::steady_clock::now();
-        double base = price(spots_, vols_);
-        result.cva = base;
-        result.deltaBySpot.resize(nEq);
-        result.vegaByVol.resize(nEq);
-        for (size_t u = 0; u < nEq; ++u) {
-            std::vector<double> up = spots_; up[u] += bump * spots_[u];
-            std::vector<double> dn = spots_; dn[u] -= bump * spots_[u];
-            result.deltaBySpot[u] = (price(up, vols_) - price(dn, vols_)) / (2 * bump * spots_[u]);
+        out.cva = cvaOf(spot0, vol);
+        for (size_t u = 0; u < U; ++u) {
+            auto up = spot0, down = spot0;
+            double h = relativeBump * spot0[u];
+            up[u] += h;
+            down[u] -= h;
+            out.deltaBySpot[u] = (cvaOf(up, vol) - cvaOf(down, vol)) / (2 * h);
+            auto upVol = vol, downVol = vol;
+            double hv = relativeBump * std::max(vol[u], 1e-2);
+            upVol[u] += hv;
+            downVol[u] -= hv;
+            out.vegaByVol[u] = (cvaOf(spot0, upVol) - cvaOf(spot0, downVol)) / (2 * hv);
         }
-        for (size_t u = 0; u < nEq; ++u) {
-            std::vector<double> up = vols_; up[u] += bump;
-            std::vector<double> dn = vols_; dn[u] -= bump;
-            result.vegaByVol[u] = (price(spots_, up) - price(spots_, dn)) / (2 * bump);
-        }
-        auto t1 = std::chrono::steady_clock::now();
-        result.bumpSeconds = std::chrono::duration<double>(t1 - t0).count();
-        return result;
+        out.bumpSeconds = elapsed(start);
+        return out;
     }
 
 private:
-    std::vector<std::vector<std::vector<double>>> generateIncrements(int steps, size_t paths, unsigned long seed) {
-
-        size_t nEq = spots_.size();
-        std::mt19937_64 engine(seed);
-        std::normal_distribution<double> nd(0.0, 1.0);
-        std::vector<std::vector<std::vector<double>>> z(static_cast<size_t>(steps),
-            std::vector<std::vector<double>>(paths, std::vector<double>(nEq, 0.0)));
-        for (int node = 0; node < steps; ++node) {
-            for (size_t p = 0; p < paths; ++p) {
-                std::vector<double> raw(nEq);
-                for (size_t u = 0; u < nEq; ++u) raw[u] = nd(engine);
-                for (size_t u = 0; u < nEq; ++u) {
-                    double acc = 0.0;
-                    for (size_t k = 0; k <= u; ++k) acc += chol_[u][k] * raw[k];
-                    z[static_cast<size_t>(node)][p][u] = acc;
-                }
-            }
-        }
-        return z;
+    static double elapsed(std::chrono::high_resolution_clock::time_point start) {
+        return std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - start)
+            .count();
     }
 
-    std::vector<double> spots_;
-    std::vector<double> vols_;
-    double rate_;
-    double hazard_;
-    double lgd_;
-    math::Matrix chol_;
-    std::vector<AadTradeSpec> trades_;
+    // Call spread: 0 below the barrier, 1 above, linear across the smoothing width.
+    template <typename Real>
+    Real step(const Real& level, double barrier) const {
+        const double w = cfg_.barrierSmoothing;
+        Real ramp = (level - Real(barrier - 0.5 * w)) / Real(w);
+        if (ramp > Real(1.0)) return Real(1.0);
+        if (Real(0.0) > ramp) return Real(0.0);
+        return ramp;
+    }
+
+    // Netting set value at every node. Autocallable survival is smoothed so that
+    // moving a barrier crossing changes the value continuously.
+    template <typename Real>
+    std::vector<Real> pathValues(size_t p, const std::vector<Real>& spot0,
+                                 const std::vector<Real>& vol) const {
+        const size_t N = valuer_.grid().size();
+        std::vector<Real> value(N, Real(0.0));
+        for (const auto& trade : valuer_.trades()) {
+            const size_t u = trade.underlying;
+            if (trade.kind != products::TradeKind::Autocallable) {
+                for (size_t n = 0; n < N; ++n) {
+                    Real spot = valuer_.spot<Real>(p, n, u, spot0[u], vol[u]);
+                    value[n] = value[n] + valuer_.optionValue<Real>(trade, p, n, spot, vol[u]);
+                }
+                continue;
+            }
+            const auto& spec = trade.autocallSpec;
+            const auto& obs = spec.observationNodes;
+            Real alive(1.0);
+            size_t k = 0;
+            for (size_t n = 0; n <= obs.back(); ++n) {
+                Real spot = valuer_.spot<Real>(p, n, u, spot0[u], vol[u]);
+                if (n != obs[k]) {
+                    value[n] = value[n] + alive * valuer_.surfaceValue<Real>(trade, n, spot, vol[u]);
+                    continue;
+                }
+                Real level = spot / Real(spec.initialSpot);
+                Real called = step<Real>(level, spec.autocallBarrier);
+                Real cash(spec.notional * (1.0 + spec.coupon * static_cast<double>(k + 1)));
+                Real otherwise(0.0);
+                if (k + 1 == obs.size()) {
+                    Real par = step<Real>(level, spec.couponBarrier);
+                    otherwise = Real(spec.notional) * (par + (Real(1.0) - par) * level);
+                } else {
+                    otherwise = valuer_.surfaceValue<Real>(trade, n, spot, vol[u]);
+                }
+                value[n] = value[n] + alive * (called * cash + (Real(1.0) - called) * otherwise);
+                alive = alive * (Real(1.0) - called);
+                ++k;
+            }
+        }
+        return value;
+    }
+
+    template <typename Real>
+    Real pathCva(size_t p, const std::vector<Real>& spot0, const std::vector<Real>& vol) const {
+        using std::max;
+        const auto& s = valuer_.scenarios();
+        const auto& grid = valuer_.grid();
+        const std::vector<Real> value = pathValues<Real>(p, spot0, vol);
+        const market::SurvivalCurve cpty(cfg_.counterpartyHazard), own(cfg_.ownHazard);
+        const size_t lag = static_cast<size_t>(cfg_.csa.marginPeriodOfRiskNodes);
+
+        auto exposure = [&](size_t n) {
+            Real v = value[n];
+            if (cfg_.csa.collateralised) {
+                const Real& lagged = value[n > lag ? n - lag : 0];
+                const Real threshold(cfg_.csa.threshold);
+                Real held(cfg_.csa.independentAmount);
+                if (lagged > threshold) held = held + (lagged - threshold);
+                else if (Real(-cfg_.csa.threshold) > lagged) held = held + (lagged + threshold);
+                v = v - held;
+            }
+            return max(v, Real(0.0)) * Real(s.discount(p, n));
+        };
+
+        Real cva(0.0);
+        Real previous = exposure(0);
+        for (size_t n = 0; n + 1 < grid.size(); ++n) {
+            Real next = exposure(n + 1);
+            double weight = cfg_.lgd * cpty.defaultDensity(grid[n], grid[n + 1]) * 0.5 *
+                            (own.survival(grid[n]) + own.survival(grid[n + 1]));
+            cva = cva + Real(0.5 * weight) * (previous + next);
+            previous = next;
+        }
+        return cva;
+    }
+
+    PathValuer valuer_;
+    SensitivitySettings cfg_;
 };
 
 }
